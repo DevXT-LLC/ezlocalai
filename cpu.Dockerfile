@@ -78,10 +78,8 @@ RUN apt-get update --fix-missing && \
         libportaudio2 \
         nlohmann-json3-dev \
         make \
-        ninja-build \
         poppler-utils \
-        pkg-config \
-        wget && \
+        pkg-config && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/* /tmp/* /var/tmp/*
 
@@ -90,18 +88,6 @@ COPY docker/install-patched-brotli.sh /tmp/install-patched-brotli.sh
 RUN sh /tmp/install-patched-brotli.sh && rm /tmp/install-patched-brotli.sh
 
 WORKDIR /app
-RUN curl -fL https://github.com/opencv/opencv/archive/refs/tags/4.13.0.tar.gz -o /tmp/opencv.tar.gz && \
-    echo "1d40ca017ea51c533cf9fd5cbde5b5fe7ae248291ddf2af99d4c17cf8e13017d  /tmp/opencv.tar.gz" | sha256sum -c - && \
-    tar -xzf /tmp/opencv.tar.gz -C /tmp && \
-    cmake -S /tmp/opencv-4.13.0 -B /tmp/opencv-build -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_LIST=core,imgproc,imgcodecs,videoio -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF \
-        -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF -DBUILD_opencv_python3=OFF \
-        -DBUILD_opencv_python2=OFF -DBUILD_JAVA=OFF -DWITH_IPP=OFF -DWITH_OPENCL=OFF \
-        -DWITH_GSTREAMER=OFF -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_ITT=OFF \
-        -DWITH_OPENEXR=OFF -DWITH_OPENJPEG=OFF -DWITH_AVIF=OFF && \
-    cmake --build /tmp/opencv-build --parallel "$(nproc)" && \
-    cmake --install /tmp/opencv-build && ldconfig && \
-    rm -rf /tmp/opencv.tar.gz /tmp/opencv-4.13.0 /tmp/opencv-build
 FROM engines-base AS diffusion-engine-base
 # Pin the same native media engine as the installed Python worker.
 ARG EZLOCALAI_SDCPP_REF=c678dfe704a2230342376b46add9c8ca736a653d
@@ -227,7 +213,7 @@ RUN ctest --test-dir build \
     cat /tmp/ace-linkage.txt >> /tmp/native-linkage.txt && \
     ldd /usr/local/bin/llama-server >> /tmp/native-linkage.txt && \
     ldd /opt/stable-diffusion.cpp/build/bin/sd-cli >> /tmp/native-linkage.txt && \
-    ! grep -E 'not found|libpython|libcuda|libcudnn|libcublas|libnvrtc' /tmp/native-linkage.txt
+    ! grep -E 'not found|libpython|libopencv|libcuda|libcudnn|libcublas|libnvrtc' /tmp/native-linkage.txt
 
 # The worker reports the checkout's short commit as its router version, as the
 # Python image does. Copy only ref metadata; builds without .git keep the

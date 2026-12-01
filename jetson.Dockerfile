@@ -62,8 +62,7 @@ RUN apt-get update --fix-missing && \
         make \
         ninja-build \
         poppler-utils \
-        pkg-config \
-        wget && \
+        pkg-config && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/* /tmp/* /var/tmp/*
 
@@ -86,7 +85,7 @@ WORKDIR /app
 FROM jetson-base AS engines-base
 ARG EZLOCALAI_LLAMA_CPP_JOBS=2
 # Ubuntu 22.04's FFmpeg 4.4 lacks the channel-layout/resampler API used by
-# native Whisper. Build before OpenCV so both use the same media libraries.
+# native Whisper.
 # --disable-autodetect also drops zlib (the PNG codec, needed for video frame
 # export and image decoding) and pthreads, so enable both explicitly.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -103,18 +102,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     /usr/local/bin/ffmpeg -hide_banner -encoders | grep -qE '^ V[^ ]* png ' && \
     /usr/local/bin/ffmpeg -hide_banner -decoders | grep -qE '^ V[^ ]* png ' && \
     rm -rf /tmp/ffmpeg-6.1.2 /tmp/ffmpeg.tar.xz
-RUN curl -fL https://github.com/opencv/opencv/archive/refs/tags/4.13.0.tar.gz -o /tmp/opencv.tar.gz && \
-    echo "1d40ca017ea51c533cf9fd5cbde5b5fe7ae248291ddf2af99d4c17cf8e13017d  /tmp/opencv.tar.gz" | sha256sum -c - && \
-    tar -xzf /tmp/opencv.tar.gz -C /tmp && \
-    cmake -S /tmp/opencv-4.13.0 -B /tmp/opencv-build -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_LIST=core,imgproc,imgcodecs,videoio -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF \
-        -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF -DBUILD_opencv_python3=OFF \
-        -DBUILD_opencv_python2=OFF -DBUILD_JAVA=OFF -DWITH_IPP=OFF -DWITH_OPENCL=OFF \
-        -DWITH_GSTREAMER=OFF -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_ITT=OFF \
-        -DWITH_OPENEXR=OFF -DWITH_OPENJPEG=OFF -DWITH_AVIF=OFF && \
-    cmake --build /tmp/opencv-build --parallel "${EZLOCALAI_LLAMA_CPP_JOBS}" && \
-    cmake --install /tmp/opencv-build && ldconfig && \
-    rm -rf /tmp/opencv.tar.gz /tmp/opencv-4.13.0 /tmp/opencv-build
 
 FROM jetson-base AS audio-dependencies
 COPY cmake/CudaAudioDependencies.cmake cmake/jetson-audio-dependencies.json /tmp/audio-dependencies/
@@ -313,7 +300,7 @@ RUN LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:/usr/local/cuda/lib64/stubs" ctest --tes
     LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:/usr/local/cuda/lib64/stubs" ldd /usr/local/bin/llama-server >> /tmp/native-linkage.txt && \
     LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:/usr/local/cuda/lib64/stubs" ldd /opt/stable-diffusion.cpp/build/bin/sd-cli >> /tmp/native-linkage.txt && \
     /usr/local/bin/ffmpeg -hide_banner -encoders | grep -qE '^ V[^ ]* png ' && \
-    ! grep -E 'not found|libpython' /tmp/native-linkage.txt
+    ! grep -E 'not found|libpython|libopencv' /tmp/native-linkage.txt
 
 # The worker reports the checkout's short commit as its router version, as the
 # Python image does. Copy only ref metadata; builds without .git keep the

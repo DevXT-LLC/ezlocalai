@@ -1,7 +1,7 @@
 // Feature extraction follows faster-whisper 1.0.3/1.2.0 (MIT). Complex magnitude
 // follows NumPy's SIMD arithmetic (BSD). See licenses/faster-whisper.txt and NumPy.txt.
 #include "ezlocalai/whisper_features.hpp"
-#include <opencv2/core.hpp>
+#include "ezlocalai/fft.hpp"
 #include <cblas.h>
 #include <dlfcn.h>
 #ifndef EZLOCALAI_OPENBLAS_LIBRARY
@@ -150,17 +150,19 @@ WhisperFeatures whisper_log_mel(const std::vector<float> &audio, size_t bands, s
         const auto value = 0.5 + 0.5 * std::cos(pi * (2.0 * i - n_fft) / n_fft);
         window[i] = legacy ? value : static_cast<double>(static_cast<float>(value));
     }
-    cv::Mat input(1,n_fft,CV_64F), transformed;
+    RealDftPlan dft(n_fft);
+    std::vector<double> input(n_fft);
+    std::vector<std::complex<double>> transformed, scratch;
     for (size_t frame = 0; frame < frames; ++frame) {
         for (size_t i = 0; i < n_fft; ++i) {
             const auto index = reflected(static_cast<int64_t>(frame * hop + i) - static_cast<int64_t>(n_fft / 2),length);
             const auto sample = index < audio.size() ? audio[index] : 0.0f;
-            input.at<double>(0,i) = legacy ? sample * window[i] : static_cast<double>(sample * static_cast<float>(window[i]));
+            input[i] = legacy ? sample * window[i] : static_cast<double>(sample * static_cast<float>(window[i]));
         }
-        cv::dft(input,transformed,cv::DFT_COMPLEX_OUTPUT);
+        dft.forward(input.data(), transformed, scratch);
         for (size_t bin = 0; bin < bins; ++bin) {
-            const auto value = transformed.at<cv::Vec2d>(0,bin);
-            const auto magnitude = numpy_complex_absolute(static_cast<float>(value[0]),static_cast<float>(value[1]));
+            const auto value = transformed[bin];
+            const auto magnitude = numpy_complex_absolute(static_cast<float>(value.real()),static_cast<float>(value.imag()));
             magnitudes[bin * frames + frame] = magnitude * magnitude;
         }
     }
