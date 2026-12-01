@@ -78,12 +78,12 @@ Fixture rules:
 
 | Profile | Image tag | Notes |
 | --- | --- | --- |
-| `docker-compose-cuda.yml` | `ezlocalai:cuda` | x86_64, sm_86/89/120, CUDA 12.8 |
-| `docker-compose-gb10.yml` | `ezlocalai:gb10` | aarch64, sm_121, CUDA 13. Torch cu130 and CTranslate2 built from source |
-| `docker-compose.yml` | `ezlocalai:cpu` | x86_64 CPU |
-| `docker-compose-rpi.yml` | `ezlocalai:rpi` / `ezlocalai:rpi5` | `EZLOCALAI_ARM_CPU_ARCH`: armv8-a for Pi 4B and 5, or `armv8.2-a+dotprod+fp16` for Pi 5 only |
-| `docker-compose-rocm.yml` | `ezlocalai:rocm` | gfx1100 and `HSA_OVERRIDE_GFX_VERSION=11.0.0` (RDNA3/3.5, including the Radeon 880M) |
-| `docker-compose-jetson.yml` | `ezlocalai:jetson` | JetPack 6 / L4T R36.4, sm_87, Cortex-A78AE |
+| `docker-compose-cuda.yml` | `ezlocalai:cuda` | x86_64, sm_86/89/120, CUDA 12.8 (`nvidia/cuda:12.8.1-devel-ubuntu24.04`; no official Debian CUDA image; helper stages use `debian:bookworm-slim`) |
+| `docker-compose-gb10.yml` | `ezlocalai:gb10` | aarch64, sm_121, CUDA 13 (`nvidia/cuda:13.0.2-cudnn-devel-ubuntu24.04`; Torch cu130 and CTranslate2 built from source; helper stages use `debian:bookworm-slim`) |
+| `docker-compose.yml` | `ezlocalai:cpu` | x86_64 CPU (`debian:trixie-slim`) |
+| `docker-compose-rpi.yml` | `ezlocalai:rpi` / `ezlocalai:rpi5` | aarch64 CPU (`debian:trixie-slim`); `EZLOCALAI_ARM_CPU_ARCH`: armv8-a for Pi 4B and 5, or `armv8.2-a+dotprod+fp16` for Pi 5 only |
+| `docker-compose-rocm.yml` | `ezlocalai:rocm` | gfx1100 and `HSA_OVERRIDE_GFX_VERSION=11.0.0` (RDNA3/3.5, including the Radeon 880M; `rocm/dev-ubuntu-24.04:6.4.1`, no official Debian ROCm image; helper stages use `debian:bookworm-slim`) |
+| `docker-compose-jetson.yml` | `ezlocalai:jetson` | JetPack 6 / L4T R36.4, sm_87, Cortex-A78AE (`nvcr.io/nvidia/l4t-jetpack:r36.4.0`) |
 
 Build rules:
 

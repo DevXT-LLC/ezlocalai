@@ -8,7 +8,7 @@ services:
       context: .
       dockerfile: cpu.Dockerfile
       args:
-        CPU_IMAGE: ${CPU_IMAGE:-ubuntu:24.04}
+        CPU_IMAGE: ${CPU_IMAGE:-debian:trixie-slim}
         EZLOCALAI_NATIVE_JOBS: ${EZLOCALAI_NATIVE_JOBS:-}
         EZLOCALAI_LLAMA_CPP_REPO: ${EZLOCALAI_LLAMA_CPP_REPO:-https://github.com/ggml-org/llama.cpp.git}
         EZLOCALAI_LLAMA_CPP_REF: ${EZLOCALAI_LLAMA_CPP_REF:-171527522610996f5f0acf12334e185156ca8f44}

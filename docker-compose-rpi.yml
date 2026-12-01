@@ -12,7 +12,7 @@ services:
       context: .
       dockerfile: cpu.Dockerfile
       args:
-        CPU_IMAGE: ${CPU_IMAGE:-ubuntu:24.04}
+        CPU_IMAGE: ${CPU_IMAGE:-debian:trixie-slim}
         EZLOCALAI_NATIVE_JOBS: ${EZLOCALAI_NATIVE_JOBS:-}
         # Native builds run the complete gate; emulation exceptions are explicit.
         EZLOCALAI_PACKAGE_TEST_EXCLUDE: ${EZLOCALAI_PACKAGE_TEST_EXCLUDE:-}

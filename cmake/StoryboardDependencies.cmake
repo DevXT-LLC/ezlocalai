@@ -94,15 +94,24 @@ foreach(package libfribidi0 libfreetype-dev fonts-dejavu-core libbrotli1)
     file(COPY "/usr/share/doc/${package}/copyright" DESTINATION "${DESTINATION}/licenses/${package}")
 endforeach()
 foreach(font DejaVuSans DejaVuSans-Bold)
+    # DejaVu 2.37 packages across Ubuntu 24.04 (2.37-8), Debian 12 Bookworm (2.37-6),
+    # and Debian 13 Trixie (2.37-8) contain byte-identical glyph, metric, and hinting
+    # tables; only FontForge FFTM/head build timestamps differ between distros.
     if(font STREQUAL "DejaVuSans")
-        set(expected ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280)
+        set(expected
+            ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280
+            abdc775b21b1bc470d50c97e790d276f2054b7504e56e5bd3e64f48d68582322
+            57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e)
     else()
-        set(expected 5c1247acef7f2b8522a31742c76d6adcb5569bacc0be7ceaa4dc39dd252ce895)
+        set(expected
+            5c1247acef7f2b8522a31742c76d6adcb5569bacc0be7ceaa4dc39dd252ce895
+            0d977336a6d5fba34eab8e3199eb218327161b5143749f802982c2bc34df0c96
+            a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890)
     endif()
     set(path "/usr/share/fonts/truetype/dejavu/${font}.ttf")
     file(SHA256 "${path}" actual)
-    if(NOT actual STREQUAL expected)
-        message(FATAL_ERROR "${font} differs from the Python reference font")
+    if(NOT actual IN_LIST expected)
+        message(FATAL_ERROR "${font} (${actual}) differs from the verified DejaVu 2.37 reference fonts")
     endif()
     file(COPY "${path}" DESTINATION "${DESTINATION}/fonts")
 endforeach()

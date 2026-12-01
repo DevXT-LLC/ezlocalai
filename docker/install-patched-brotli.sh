@@ -1,7 +1,8 @@
 #!/bin/sh
-# Ubuntu has not published a CVE-2026-111497 backport yet. Build checksum-pinned
-# upstream 1.2.1 and upgrade the actual distro packages, including static libs,
-# so curl, the worker, and later dependency builds all use the patched decoder.
+# Debian/Ubuntu have not published a CVE-2026-111497 backport yet. Build
+# checksum-pinned upstream 1.2.1 and upgrade the actual distro packages,
+# including static libs, so curl, the worker, and later dependency builds all
+# use the patched decoder.
 set -eu
 
 brotli_version=1.2.1

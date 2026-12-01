@@ -1,9 +1,13 @@
+# NVIDIA does not publish official Debian images for CUDA 12.8/13.0 on Docker Hub;
+# keep the CUDA/cuDNN runtime/devel base on Ubuntu 24.04.
 ARG CUDA_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04
 # Dependency set: cuda (x86_64, CUDA 12) or gb10 (aarch64 Grace Blackwell,
 # CUDA 13; see docker-compose-gb10.yml). It selects the pinned native
 # dependency manifests and how CTranslate2 is obtained.
 ARG EZLOCALAI_PLATFORM=cuda
-FROM ubuntu:24.04 AS audio-dependencies
+# Builder helper stages use Debian 12 (glibc 2.36) so compiled/copied shared
+# libraries stay forwards-ABI-compatible with the Ubuntu 24.04 (glibc 2.39) runtime.
+FROM debian:bookworm-slim AS audio-dependencies
 ARG EZLOCALAI_PLATFORM
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates cmake && \
     rm -rf /var/lib/apt/lists/*
@@ -18,10 +22,10 @@ RUN --mount=type=cache,id=ezlocalai-audio-${EZLOCALAI_PLATFORM},target=/var/cach
         -DMANIFEST=/tmp/audio-dependencies/${EZLOCALAI_PLATFORM}-audio-dependencies.json "$@" \
         -P /tmp/audio-dependencies/CudaAudioDependencies.cmake
 
-FROM ubuntu:24.04 AS storyboard-dependencies
+FROM debian:bookworm-slim AS storyboard-dependencies
 ARG EZLOCALAI_PLATFORM
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates cmake gcc curl make pkg-config libbrotli-dev libfreetype-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core && \
+        ca-certificates cmake gcc libc6-dev curl make pkg-config libbrotli-dev libfreetype-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core && \
     rm -rf /var/lib/apt/lists/*
 # The font dependency stage also embeds Brotli through Pillow's native wheel.
 COPY docker/install-patched-brotli.sh /tmp/install-patched-brotli.sh
@@ -121,7 +125,7 @@ RUN ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/li
 # CTranslate2 for STT. cuda uses the CUDA wheel from the audio manifest.
 # gb10 builds the same 4.8.2 release with CUDA/cuDNN for sm_121, using the
 # Python GB10 image's patch for two-digit compute capabilities.
-FROM ubuntu:24.04 AS ctranslate2-cuda
+FROM debian:bookworm-slim AS ctranslate2-cuda
 RUN mkdir -p /opt/ezlocalai/ctranslate2
 FROM engines-base AS ctranslate2-gb10
 ARG EZLOCALAI_CTRANSLATE2_REF=d44d2d069eb88c7b7804da864c10c201501cb4a9
