@@ -1,6 +1,10 @@
+# AMD does not publish official Debian ROCm images on Docker Hub; keep the ROCm
+# runtime/devel base on Ubuntu 24.04.
 ARG ROCM_IMAGE=rocm/dev-ubuntu-24.04:6.4.1@sha256:53e07952f5117dd2afc75938978f8ed4947c83a0359f8dfda40f55dc008622a5
 # AMD native worker. Candidate until package and hardware acceptance pass.
-FROM ubuntu:24.04 AS audio-dependencies
+# Builder helper stages use Debian 12 (glibc 2.36) so compiled/copied shared
+# libraries stay forwards-ABI-compatible with the Ubuntu 24.04 (glibc 2.39) runtime.
+FROM debian:bookworm-slim AS audio-dependencies
 # ROCm kernel archives contain UTF-8 asset paths.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates cmake && \
@@ -11,10 +15,10 @@ RUN --mount=type=cache,id=ezlocalai-audio-rocm,target=/var/cache/ezlocalai-audio
         -DMANIFEST=/tmp/audio-dependencies/rocm-audio-dependencies.json \
         -P /tmp/audio-dependencies/CudaAudioDependencies.cmake
 
-FROM ubuntu:24.04 AS storyboard-dependencies
+FROM debian:bookworm-slim AS storyboard-dependencies
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates cmake gcc curl make pkg-config libbrotli-dev libfreetype-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core && \
+        ca-certificates cmake gcc libc6-dev curl make pkg-config libbrotli-dev libfreetype-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core && \
     rm -rf /var/lib/apt/lists/*
 # The font dependency stage also embeds Brotli through Pillow's native wheel.
 COPY docker/install-patched-brotli.sh /tmp/install-patched-brotli.sh

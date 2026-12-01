@@ -1,6 +1,6 @@
-ARG CPU_IMAGE=ubuntu:24.04
+ARG CPU_IMAGE=debian:trixie-slim
 # CPU-only amd64/arm64 image: native engines and LibTorch, with no CUDA runtime.
-FROM ubuntu:24.04 AS audio-dependencies
+FROM debian:trixie-slim AS audio-dependencies
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates cmake && \
     rm -rf /var/lib/apt/lists/*
@@ -11,10 +11,10 @@ RUN --mount=type=cache,id=ezlocalai-audio-cpu-${TARGETARCH},target=/var/cache/ez
         -DMANIFEST=/tmp/audio-dependencies/cpu-${TARGETARCH}-audio-dependencies.json \
         -P /tmp/audio-dependencies/CudaAudioDependencies.cmake
 
-FROM ubuntu:24.04 AS storyboard-dependencies
+FROM debian:trixie-slim AS storyboard-dependencies
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates cmake gcc curl make pkg-config libbrotli-dev libfreetype-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core && \
+        ca-certificates cmake gcc libc6-dev curl make pkg-config libbrotli-dev libfreetype-dev libharfbuzz-dev libfribidi-dev fonts-dejavu-core && \
     rm -rf /var/lib/apt/lists/*
 # The font dependency stage also embeds Brotli through Pillow's native wheel.
 COPY docker/install-patched-brotli.sh /tmp/install-patched-brotli.sh
@@ -85,7 +85,7 @@ RUN apt-get update --fix-missing && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/* /tmp/* /var/tmp/*
 
-# Ubuntu has not published a Brotli decoder backport for CVE-2026-111497.
+# Debian/Ubuntu have not published a Brotli decoder backport for CVE-2026-111497.
 COPY docker/install-patched-brotli.sh /tmp/install-patched-brotli.sh
 RUN sh /tmp/install-patched-brotli.sh && rm /tmp/install-patched-brotli.sh
 
