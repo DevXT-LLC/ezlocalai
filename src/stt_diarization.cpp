@@ -1,8 +1,8 @@
 #include "ezlocalai/stt_diarization.hpp"
 #include "ezlocalai/ctts_audio.hpp"
+#include "ezlocalai/fft.hpp"
 #include "ezlocalai/whisper_features.hpp"
 #include <nlohmann/json.hpp>
-#include <opencv2/core.hpp>
 #include <openssl/rand.h>
 #include <algorithm>
 #include <chrono>
@@ -110,11 +110,13 @@ SttSpeakerFeature stt_diarization_feature(const std::vector<float> &audio) {
     constexpr size_t fft=2048,bands=128,hop=512,bins=1025;
     const size_t frames=1+audio.size()/hop;const double pi=std::acos(-1.0);
     std::vector<float> power(bins*frames),filters(bands*bins),mel(bands*frames);
-    cv::Mat input(1,fft,CV_64F),output;
+    RealDftPlan dft(fft);
+    std::vector<double> input(fft);
+    std::vector<std::complex<double>> output, scratch;
     for(size_t frame=0;frame<frames;++frame){
-        for(size_t j=0;j<fft;++j){const auto index=int64_t(frame*hop+j)-int64_t(fft/2);input.at<double>(0,j)=(index>=0&&size_t(index)<audio.size()?audio[index]:0.0f)*(.5-.5*std::cos(2*pi*j/fft));}
-        cv::dft(input,output,cv::DFT_COMPLEX_OUTPUT);
-        for(size_t j=0;j<bins;++j){const auto value=output.at<cv::Vec2d>(0,j);const float magnitude=std::hypot(float(value[0]),float(value[1]));power[j*frames+frame]=magnitude*magnitude;}
+        for(size_t j=0;j<fft;++j){const auto index=int64_t(frame*hop+j)-int64_t(fft/2);input[j]=(index>=0&&size_t(index)<audio.size()?audio[index]:0.0f)*(.5-.5*std::cos(2*pi*j/fft));}
+        dft.forward(input.data(),output,scratch);
+        for(size_t j=0;j<bins;++j){const auto value=output[j];const float magnitude=std::hypot(float(value.real()),float(value.imag()));power[j*frames+frame]=magnitude*magnitude;}
     }
     std::array<double,bands+2> frequency{};const double maximum=15+std::log(8.0)/(std::log(6.4)/27);
     for(size_t i=0;i<frequency.size();++i){const double m=maximum*i/(bands+1);frequency[i]=m<15?m*(200.0/3):1000*std::exp((m-15)*(std::log(6.4)/27));}

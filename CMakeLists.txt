@@ -47,12 +47,11 @@ find_package(ZLIB REQUIRED)
 find_package(ICU REQUIRED COMPONENTS uc)
 find_package(PNG REQUIRED)
 find_package(JPEG REQUIRED)
-find_package(OpenCV 4.8 REQUIRED COMPONENTS core imgproc videoio)
 find_package(nlohmann_json 3.11 REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp libwebpdemux)
 pkg_check_modules(BROTLI REQUIRED IMPORTED_TARGET libbrotlidec)
-pkg_check_modules(WHISPER_FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswresample)
+pkg_check_modules(WHISPER_FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswresample libswscale)
 pkg_check_modules(OPENBLAS REQUIRED IMPORTED_TARGET openblas)
 
 set(EZLOCALAI_SNDFILE_LIBRARY "" CACHE FILEPATH "Optional exact libsndfile build used by the source soundfile package")
@@ -162,7 +161,6 @@ add_library(ezlocalai_native
 target_include_directories(ezlocalai_native
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${OpenCV_INCLUDE_DIRS}
 )
 target_include_directories(ezlocalai_native PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(ezlocalai_native
@@ -177,7 +175,6 @@ target_link_libraries(ezlocalai_native
         PNG::PNG
         JPEG::JPEG
         PkgConfig::WEBP
-        ${OpenCV_LIBS}
         PkgConfig::WHISPER_FFMPEG
         ${CMAKE_DL_LIBS}
     PRIVATE
