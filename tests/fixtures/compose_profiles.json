@@ -736,7 +736,14 @@
             "WORKER_LABEL": "parity_WORKER_LABEL"
           }
         }
-      ]
+      ],
+      "default_corrections": {
+        "LLM_PROMPT_CACHE_MAX_RAM_FRACTION": {
+          "source": "0.25",
+          "native": "0.50",
+          "reason": "Raise default prompt-cache host RAM fraction from 0.25 to 0.50 so GPU workers retain 2x-3x more live conversations in RAM without premature eviction (WorkConductor#573). Explicit overrides remain preserved."
+        }
+      }
     },
     {
       "name": "gb10",
@@ -1488,7 +1495,14 @@
             "WORKER_LABEL": "parity_WORKER_LABEL"
           }
         }
-      ]
+      ],
+      "default_corrections": {
+        "LLM_PROMPT_CACHE_MAX_RAM_FRACTION": {
+          "source": "0.25",
+          "native": "0.50",
+          "reason": "Raise default prompt-cache host RAM fraction from 0.25 to 0.50 so GPU workers retain 2x-3x more live conversations in RAM without premature eviction (WorkConductor#573). Explicit overrides remain preserved."
+        }
+      }
     },
     {
       "name": "cpu",

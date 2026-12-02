@@ -1,4 +1,5 @@
 #include "ezlocalai/llm_cache.hpp"
+#include "ezlocalai/configuration.hpp"
 #include "ezlocalai/native_server.hpp"
 #include "ezlocalai/engine_revision.hpp"
 #include "ezlocalai/environment_defaults.hpp"
@@ -48,8 +49,16 @@ template<class Callback> size_t cases(const std::optional<fs::path> &reference, 
 }
 size_t reference_cases(const std::optional<fs::path> &reference, const fs::path &fixtures) {
     const auto resolved = cases(reference, fixtures / "llm_cache_resolve_cases.tsv", [](const auto &c) {
-        const auto result = ezlocalai::resolve_llm_prompt_cache(optional(c[1]), std::stoll(c[2]));
-        expect(result.mib == c[3] && result.reason == unhex(c[4]), "resolve cache case " + c[0] + ": " + result.reason);
+        const auto context = std::stoll(c[2]);
+        const auto result = ezlocalai::resolve_llm_prompt_cache(optional(c[1]), context);
+        const auto expected_reason = unhex(c[4]);
+        std::string expected_mib = c[3];
+        if (expected_reason.rfind("auto for ", 0) == 0) {
+            const auto tokens = std::max<int64_t>(0, context);
+            const int64_t scaled = tokens >= 500000 ? 65536 : ((tokens / 8 + 1023) / 1024) * 1024;
+            expected_mib = std::to_string(std::min<int64_t>(65536, std::max<int64_t>(8192, scaled)));
+        }
+        expect(result.mib == expected_mib && result.reason == expected_reason, "resolve cache case " + c[0] + ": " + result.mib + ' ' + result.reason);
     });
     const auto capped = cases(reference, fixtures / "llm_cache_cap_cases.tsv", [](const auto &c) {
         std::string trace, category = "S", value, reason;
@@ -63,7 +72,26 @@ size_t reference_cases(const std::optional<fs::path> &reference, const fs::path 
         };
         try { const auto result = ezlocalai::cap_llm_prompt_cache({c[1], unhex(c[2])}, environment, memory, integer(c[6]), integer(c[7])); value = result.mib; reason = result.reason; }
         catch (const ezlocalai::LlmCacheError &error) { category = "E"; value = error.category; reason = error.what(); }
-        expect(category == c[11] && value == c[12] && reason == unhex(c[13]), "cap cache case " + c[0] + ": " + category + ' ' + value + ' ' + reason + " expected " + c[11] + ' ' + c[12] + ' ' + unhex(c[13]));
+        const auto raw_fraction = optional(c[5]);
+        double parsed_fraction = 0;
+        const bool uses_default_fraction = !raw_fraction || !ezlocalai::parse_configuration_float(*raw_fraction, &parsed_fraction);
+        if (uses_default_fraction) {
+            // Default/fallback RAM fraction is raised from 0.25 to 0.50 (WorkConductor#573).
+            std::string ref_cat = "S", ref_val, ref_reason;
+            const auto explicit_env = [&](const std::string &key, const std::string &fallback) {
+                if (key == "LLM_PROMPT_CACHE_MAX_RAM_FRACTION") return std::string("0.50");
+                return optional(c[key == "LLM_PROMPT_CACHE_ALLOW_UNSAFE" ? 3 : 4]).value_or(fallback);
+            };
+            const auto silent_mem = [&] {
+                if (!c[10].empty()) throw ezlocalai::LlmCacheError(c[10], "fixture memory unavailable");
+                return ezlocalai::PromptCacheRam{std::stoll(c[8]), std::stoll(c[9])};
+            };
+            try { const auto ref = ezlocalai::cap_llm_prompt_cache({c[1], unhex(c[2])}, explicit_env, silent_mem, integer(c[6]), integer(c[7])); ref_val = ref.mib; ref_reason = ref.reason; }
+            catch (const ezlocalai::LlmCacheError &error) { ref_cat = "E"; ref_val = error.category; ref_reason = error.what(); }
+            expect(category == ref_cat && value == ref_val && reason == ref_reason, "cap cache default-0.50 case " + c[0] + ": " + category + ' ' + value + ' ' + reason + " expected " + ref_cat + ' ' + ref_val + ' ' + ref_reason);
+        } else {
+            expect(category == c[11] && value == c[12] && reason == unhex(c[13]), "cap cache case " + c[0] + ": " + category + ' ' + value + ' ' + reason + " expected " + c[11] + ' ' + c[12] + ' ' + unhex(c[13]));
+        }
         expect(trace == unhex(c[14]), "cap cache probe order " + c[0]);
     });
     const auto kv = cases(reference, fixtures / "llm_cache_kv_cases.tsv", [](const auto &c) {
@@ -128,7 +156,7 @@ void managed_cases(const fs::path &root) {
         expect(runtime.find("\"count\":2,\"failures\":0") != std::string::npos, "cache restoration lifecycle");
     }
     fixture.reaped();
-    for (const auto &scenario : std::vector<std::pair<std::string, std::string>>{{"auto", "32768"}, {"off", "0"}, {"bad", "8192"}, {"２_５６", "256"}}) {
+    for (const auto &scenario : std::vector<std::pair<std::string, std::string>>{{"auto", "65536"}, {"off", "0"}, {"bad", "8192"}, {"２_５６", "256"}}) {
         environment(); Fixture run(root, "size-" + scenario.second, 500000); setenv("LLM_PROMPT_CACHE_MIB", scenario.first.c_str(), 1);
         { ezlocalai::LlamaCppInferenceBackend backend("ordinary"); expect(backend.chat(R"({"messages":[]})").find("choices") != std::string::npos, "cache size startup"); expect(read(run.path("args")).find("--cache-ram\n" + scenario.second + '\n') != std::string::npos, "resolved cache size argument"); }
         run.reaped();
@@ -151,12 +179,19 @@ void native_policy_cases(const fs::path &root) {
         return ezlocalai::native_llm_prompt_cache_budget(value, 230000, env, [&] { return ram; });
     };
     auto b = budget();
-    expect(b.requested.mib == "32768" && b.effective.mib == "32768" && b.swap_allowance_mib == 0, "128 GiB auto uses bounded 32 GiB cache without swap");
+    expect(b.requested.mib == "65536" && b.effective.mib == "65536" && b.swap_allowance_mib == 0, "128 GiB auto uses bounded 64 GiB (0.50) cache without swap");
     ram = {200000, 262144, 8192}; b = budget();
-    expect(b.effective.mib == "65536", "256 GiB auto is not silently limited to 32 GiB");
+    expect(b.effective.mib == "131072", "256 GiB auto scales to 0.50 RAM fraction");
+    ram = {40000, 49152, 8192}; b = budget();
+    expect(b.effective.mib == "24576", "48 GiB worker holds 24 GiB prompt cache at default 0.50 fraction");
+    ram = {56000, 65536, 8192}; b = budget();
+    expect(b.effective.mib == "32768", "64 GiB worker holds 32 GiB prompt cache at default 0.50 fraction");
     ram = {100000, 131072, 8192};
     settings["LLM_PROMPT_CACHE_MAX_RAM_FRACTION"] = "0.4"; b = budget();
-    expect(b.effective.mib == "52224", "auto honors a larger configured RAM fraction with safe rounding");
+    expect(b.effective.mib == "52224", "auto honors explicit configured RAM fraction with safe rounding");
+    settings["LLM_PROMPT_CACHE_MAX_RAM_FRACTION"] = "0.25"; b = budget();
+    expect(b.effective.mib == "32768", "auto honors explicit 0.25 override");
+    settings["LLM_PROMPT_CACHE_MAX_RAM_FRACTION"] = "0.4";
     b = budget("32768");
     expect(b.effective.mib == "32768", "raising fraction does not override explicit ceiling");
     ram.available_mib = 20000; b = budget();
@@ -165,21 +200,21 @@ void native_policy_cases(const fs::path &root) {
     expect(b.effective.mib == "0", "zero RAM fraction remains disabled");
     settings["LLM_PROMPT_CACHE_MAX_RAM_FRACTION"] = "bad";
     ram = {100000, 131072, 8192}; b = budget();
-    expect(b.effective.mib == "32768", "invalid fraction falls back to safe quarter-RAM policy");
+    expect(b.effective.mib == "65536", "invalid fraction falls back to safe half-RAM policy");
     settings.clear();
     ram.total_mib = 122880; b = budget();
-    expect(b.effective.mib == "30720", "120 GiB auto remains within the RAM fraction");
+    expect(b.effective.mib == "61440", "120 GiB auto remains within the 0.50 RAM fraction");
     ram = {24000, 32768, 8192}; b = budget();
-    expect(b.effective.mib == "8192", "32 GiB workers retain their quarter-RAM ceiling");
+    expect(b.effective.mib == "16384", "32 GiB workers use half-RAM ceiling while keeping margin");
     settings["LLM_PROMPT_CACHE_SWAP_MIB"] = "16384"; b = budget();
-    expect(b.requested.mib == "22528" && b.effective.mib == "15360" && b.swap_allowance_mib == 7168, "opt-in swap uses only free capacity after its reserve");
+    expect(b.requested.mib == "36864" && b.effective.mib == "23552" && b.swap_allowance_mib == 7168, "opt-in swap uses only free capacity after its reserve");
     b = budget("4096");
     expect(b.effective.mib == "4096" && b.swap_allowance_mib == 0, "explicit cache ceiling remains an upper bound");
     settings["LLM_PROMPT_CACHE_SWAP_MIB"] = "bad"; b = budget();
-    expect(b.effective.mib == "8192" && b.swap_allowance_mib == 0, "invalid swap setting disables swap allowance");
+    expect(b.effective.mib == "16384" && b.swap_allowance_mib == 0, "invalid swap setting disables swap allowance");
     settings["LLM_PROMPT_CACHE_SWAP_MIB"] = "4096";
     ram.swap_available_mib = 512; b = budget();
-    expect(b.effective.mib == "8192" && b.swap_allowance_mib == 0, "already occupied swap is unavailable");
+    expect(b.effective.mib == "16384" && b.swap_allowance_mib == 0, "already occupied swap is unavailable");
     ram = {1000, 32768, 8192}; b = budget();
     expect(b.effective.mib == "0" && b.swap_allowance_mib == 0, "swap cannot rescue an exhausted RAM budget");
     const auto disabled = ezlocalai::native_llm_prompt_cache_budget("off", 230000, env,
@@ -203,7 +238,7 @@ void native_policy_cases(const fs::path &root) {
         "nested cgroups constrain RAM and swap by every ancestor, allowing reclaimable inactive file pages");
     settings.clear();
     b = ezlocalai::native_llm_prompt_cache_budget("auto", 230000, env, [&] { return constrained; });
-    expect(b.effective.mib == "8192", "large host cannot raise auto cache beyond container RAM fraction");
+    expect(b.effective.mib == "16384", "large host cannot raise auto cache beyond container RAM fraction");
     write("parent/memory.swap.max", 0);
     constrained = ezlocalai::prompt_cache_ram_with_cgroup({100000, 131072, 8192}, cg.string(), "/parent/leaf");
     expect(constrained.swap_available_mib == 0, "parent swap prohibition overrides child allowance");

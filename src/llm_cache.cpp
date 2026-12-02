@@ -46,8 +46,8 @@ PromptCache resolve_llm_prompt_cache(const std::optional<std::string> &raw, int6
     const auto value = setting(raw.value_or("auto"));
     if (value.empty() || value == "auto") {
         const auto tokens = std::max<int64_t>(0, context);
-        const int64_t scaled = tokens >= 500000 ? 32768 : ((tokens / 16 + 1023) / 1024) * 1024;
-        return {std::to_string(std::min<int64_t>(32768, std::max<int64_t>(8192, scaled))), "auto for " + grouped(context) + " context tokens"};
+        const int64_t scaled = tokens >= 500000 ? 65536 : ((tokens / 8 + 1023) / 1024) * 1024;
+        return {std::to_string(std::min<int64_t>(65536, std::max<int64_t>(8192, scaled))), "auto for " + grouped(context) + " context tokens"};
     }
     for (const auto disabled : {"0", "false", "no", "off", "disabled", "none"})
         if (value == disabled) return {"0", "disabled by LLM_PROMPT_CACHE_MIB"};
@@ -75,7 +75,7 @@ PromptCache cap_llm_prompt_cache(PromptCache requested, const LlmCacheEnvironmen
     auto margin = parse_configuration_integer(environment("LLM_PROMPT_CACHE_RAM_MARGIN_MIB", "4096")).value_or("4096");
     if (configuration_integer_less(margin, "0")) margin = "0";
     double fraction;
-    if (!parse_configuration_float(environment("LLM_PROMPT_CACHE_MAX_RAM_FRACTION", "0.25"), &fraction)) fraction = .25;
+    if (!parse_configuration_float(environment("LLM_PROMPT_CACHE_MAX_RAM_FRACTION", "0.50"), &fraction)) fraction = .50;
     // Preserve Python's ordered min/max behavior, including NaN and -0.0.
     if (fraction < 0) fraction = 0;
     if (fraction > 1) fraction = 1;
@@ -187,10 +187,10 @@ PromptCacheBudget native_llm_prompt_cache_budget(const std::optional<std::string
             [&]() -> PromptCacheRam { throw error; })};
     }
     const auto automatic = setting(raw.value_or("auto"));
-    if ((automatic.empty() || automatic == "auto") && ram.total_mib >= 65536) {
-        // Reuse the safety policy instead of imposing a second, hidden 32 GiB
-        // ceiling. Operators can raise the fraction on dedicated high-RAM
-        // workers without enabling the unsafe bypass or specifying a fixed size.
+    if ((automatic.empty() || automatic == "auto") && ram.total_mib >= 49152) {
+        // Reuse the safety policy instead of imposing a second, hidden ceiling.
+        // 48+ GiB GPU workers can hold 2x-3x more live conversations in RAM
+        // without spilling/evicting while still honoring explicit overrides.
         const auto safe = cap_llm_prompt_cache({std::to_string(ram.total_mib), "auto"},
             environment, [&] { return ram; });
         requested.mib = std::to_string(std::max(std::stoll(requested.mib),
