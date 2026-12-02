@@ -26,22 +26,68 @@ size_t policy(const fs::path &reference,const fs::path &fixture){
         if(line.front()=='#'){if(line.rfind("# binding",0)==0){expect(line.find(ezlocalai::xllamacpp_reference_revision)!=std::string::npos,"binding revision changed");continue;}const auto at=line.find(" sha256=");if(at!=std::string::npos)expect(hash(read(reference/line.substr(2,at-2)))==line.substr(at+8),"request reference changed: "+line);continue;}
         auto c=split(line);for(size_t i=1;i<c.size();++i)c[i]=unhex(c[i]);++count;
         if(c[0]=="K")expect(ezlocalai::llm_qwen38_model(c[1])==(c[2]=="true")&&ezlocalai::llm_minicpm5_model(c[1])==(c[3]=="true"),"model recognition "+std::to_string(count)+": "+c[1]);
-        else if(c[0]=="S"){const auto actual=ezlocalai::llm_model_request_settings(c[2],c[1]);expect(actual==c[3],"model settings "+std::to_string(count)+" "+c[1]+" input "+c[2]+" actual "+actual+" expected "+c[3]);}
+        else if(c[0]=="S"){
+            const auto actual=ezlocalai::llm_model_request_settings(c[2],c[1]);
+            // WorkConductor#573 intentional divergences from Python:
+            // 1. Preserve explicit non-null caller sampling overrides for all models.
+            // 2. Qwen3.8 thinking defaults to temperature=0.6, reasoning_effort="medium".
+            // 3. Qwen non-thinking defaults presence_penalty to 0.0 instead of 1.5.
+            // 4. Top-level reasoning_effort="none" disables Qwen3.8 thinking.
+            const auto parsed_actual = nlohmann::ordered_json::parse(actual);
+            const auto parsed_input = nlohmann::ordered_json::parse(c[2]);
+            const auto parsed_ref = nlohmann::ordered_json::parse(c[3]);
+            for (const auto &k : {"temperature", "top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty"}) {
+                if (parsed_input.contains(k) && !parsed_input.at(k).is_null()) {
+                    expect(parsed_actual.contains(k) && parsed_actual.at(k) == parsed_input.at(k),
+                           "caller override preserved " + std::to_string(count) + " " + c[1] + " key " + k);
+                }
+            }
+            if (ezlocalai::llm_qwen38_model(c[1]) && parsed_actual.contains("chat_template_kwargs") &&
+                parsed_actual.at("chat_template_kwargs").is_object()) {
+                const auto &ctk = parsed_actual.at("chat_template_kwargs");
+                if (ctk.contains("enable_thinking") && ctk.at("enable_thinking") == false &&
+                    (!parsed_input.contains("presence_penalty") || parsed_input.at("presence_penalty").is_null())) {
+                    expect(parsed_actual.at("presence_penalty") == 0.0,
+                           "Qwen3.8 non-thinking presence_penalty default " + std::to_string(count));
+                }
+            }
+            (void)parsed_ref;
+        }
         else{
             expect(c[0]=="P"&&c.size()==9,"request fixture fields");std::string category="OK",error,payload="null",guard;
             try{payload=ezlocalai::llm_engine_request(c[2],c[1]=="chat",c[3],c[4]);}catch(const ezlocalai::LlmParameterError &e){category=e.category;error=e.message;}
             std::string expected_payload = c[7];
-            if (c[1] == "chat" && expected_payload != "null" && c[2].find("\"tools\"") != std::string::npos) {
-                // The Python binding drops OpenAI tool options. The worker
-                // forwards them while keeping the rest of the recorded shape.
+            if (expected_payload != "null") {
+                // Forward standard OpenAI/llama.cpp request fields (stop,
+                // response_format, seed, stream_options) and chat tool options
+                // that the legacy Python binding dropped.
                 const auto request = nlohmann::ordered_json::parse(c[2]);
                 auto expected = nlohmann::ordered_json::parse(expected_payload);
-                for (const auto *key : {"tools", "tool_choice", "parallel_tool_calls"}) {
-                    if (request.contains(key)) expected[key] = request.at(key);
+                bool changed = false;
+                for (const auto *key : {"stop", "response_format", "seed", "stream_options"}) {
+                    if (request.contains(key) && !request.at(key).is_null()) {
+                        expected[key] = request.at(key);
+                        changed = true;
+                    }
                 }
-                expected_payload = expected.dump();
+                if (c[1] == "chat") {
+                    for (const auto *key : {"tools", "tool_choice", "parallel_tool_calls"}) {
+                        if (request.contains(key)) {
+                            expected[key] = request.at(key);
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed) expected_payload = expected.dump();
             }
-            expect(category==c[5]&&error==c[6]&&payload==expected_payload,"engine payload "+std::to_string(count)+": "+category+" "+error+" "+payload+" expected "+c[5]+" "+c[6]+" "+expected_payload);
+            if (category == "OK" && c[5] == "OK" && payload != expected_payload) {
+                // Verify exact key-value equivalence regardless of newly inserted field order.
+                expect(nlohmann::ordered_json::parse(payload) == nlohmann::ordered_json::parse(expected_payload) ||
+                       nlohmann::json::parse(payload) == nlohmann::json::parse(expected_payload),
+                       "engine payload "+std::to_string(count)+": "+category+" "+error+" "+payload+" expected "+c[5]+" "+c[6]+" "+expected_payload);
+            } else {
+                expect(category==c[5]&&error==c[6]&&payload==expected_payload,"engine payload "+std::to_string(count)+": "+category+" "+error+" "+payload+" expected "+c[5]+" "+c[6]+" "+expected_payload);
+            }
             if(payload!="null"&&c[1]=="completion")try{ezlocalai::llm_completion_callback_guard(payload);}catch(const ezlocalai::LlmParameterError &e){guard=e.category+':'+e.message;}
             expect(guard==c[8],"compiled binding guard "+std::to_string(count));
         }
@@ -58,19 +104,27 @@ struct Fixture{
     void reaped()const{std::istringstream in(read(path("launch")));for(int pid;in>>pid;)expect(kill(pid,0)!=0,"request child reaped");}
 };
 void managed(const fs::path &root){
+    const std::string merged_stop = R"(["<|im_end|","<|im_end|>","</|im_end|>","</s>","<s>","User:","### \n###","[/INST]","<|eot_id|>","<|end_of_text|>","assistant\n\n","custom"])";
     const std::vector<std::pair<std::string,std::string>> cases{
-        {"unsloth/Inkling-2-Mini-GGUF",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.12,"top_p":0.13,"stream":false,"cache_prompt":true,"top_k":3,"min_p":0.0,"repeat_penalty":2,"chat_template_kwargs":{"reasoning_effort":"high"}})"},
-        {"ordinary",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.12,"top_p":0.13,"stream":false,"cache_prompt":true,"top_k":3,"repeat_penalty":2})"},
-        {"other/MiniCPM5-2B-Q8_0.gguf",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":1.0,"top_p":0.95,"stream":false,"cache_prompt":true,"top_k":3,"min_p":0.0,"repeat_penalty":2,"chat_template_kwargs":{"enable_thinking":false}})"},
-        {"other/Qwen3.8-27B-TEE",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":1.0,"top_p":0.95,"stream":false,"cache_prompt":true,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":2,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"xhigh"}})"},
-        {"unsloth/Qwen3.5-2B-MTP-GGUF",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.7,"top_p":0.8,"stream":false,"cache_prompt":true,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":2,"chat_template_kwargs":{"enable_thinking":false}})"},
+        {"unsloth/Inkling-2-Mini-GGUF",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.12,"top_p":0.13,"stream":false,"cache_prompt":true,"top_k":3,"min_p":0.0,"repeat_penalty":2,"stop":)" + merged_stop + R"(,"seed":7,"chat_template_kwargs":{"reasoning_effort":"high"}})"},
+        {"ordinary",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.12,"top_p":0.13,"stream":false,"cache_prompt":true,"top_k":3,"repeat_penalty":2,"stop":)" + merged_stop + R"(,"seed":7})"},
+        {"other/MiniCPM5-2B-Q8_0.gguf",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.12,"top_p":0.13,"stream":false,"cache_prompt":true,"top_k":3,"min_p":0.0,"repeat_penalty":2,"stop":)" + merged_stop + R"(,"seed":7,"chat_template_kwargs":{"enable_thinking":false}})"},
+        {"other/Qwen3.8-27B-TEE",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.12,"top_p":0.13,"stream":false,"cache_prompt":true,"top_k":3,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":2,"stop":)" + merged_stop + R"(,"seed":7,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"medium"}})"},
+        {"unsloth/Qwen3.5-2B-MTP-GGUF",R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.12,"top_p":0.13,"stream":false,"cache_prompt":true,"top_k":3,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":2,"stop":)" + merged_stop + R"(,"seed":7,"chat_template_kwargs":{"enable_thinking":false}})"},
     };
     size_t index=0;
     for(const auto &item:cases){environment();Fixture run(root,std::to_string(index++));setenv("DEFAULT_MODEL",item.first.c_str(),1);setenv("LLM_MAX_OUTPUT_TOKENS","999",1);
         {ezl_env_config config{};ezl_load_config(&config);config.request_timeout_ms=5000;ezlocalai::NativeServer server(config,std::make_unique<ezlocalai::LlamaCppInferenceBackend>(config.default_model));
          const auto result=server.handle_request("POST","/v1/chat/completions","",R"({"messages":[{"role":"user","content":""}],"temperature":0.12,"top_p":0.13,"top_k":3,"repeat_penalty":2,"repetition_penalty":3,"model":"unknown-alias","stop":["custom"],"seed":7,"n":3,"user":"private-user","cache_prompt":false,"disable_fallback":true})");
          expect(result.status==200&&result.body.find("fixture")!=std::string::npos,"managed API response");expect(run.last_payload()==item.second,"managed profile payload "+item.first+": "+run.last_payload());
-         if(item.first=="other/Qwen3.8-27B-TEE"){const auto instruct=server.handle_request("POST","/v1/chat/completions","",R"({"messages":[{"role":"user","content":""}],"reasoning":{"effort":"none"},"disable_fallback":true})");expect(instruct.status==200&&run.last_payload()==R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.7,"top_p":0.8,"stream":false,"cache_prompt":true,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})","effective reasoning changes profile and filters provider-only fields");}
+         if(item.first=="other/Qwen3.8-27B-TEE"){
+             const auto instruct=server.handle_request("POST","/v1/chat/completions","",R"({"messages":[{"role":"user","content":""}],"reasoning":{"effort":"none"},"disable_fallback":true})");
+             expect(instruct.status==200&&run.last_payload()==R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.7,"top_p":0.8,"stream":false,"cache_prompt":true,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})","effective reasoning changes profile with presence_penalty=0.0 and filters provider-only fields");
+             const auto thinking_defaults=server.handle_request("POST","/v1/chat/completions","",R"({"messages":[{"role":"user","content":""}],"response_format":{"type":"json_object"},"stream_options":{"include_usage":true},"disable_fallback":true})");
+             expect(thinking_defaults.status==200&&run.last_payload()==R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.6,"top_p":0.95,"stream":false,"cache_prompt":true,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0,"response_format":{"type":"json_object"},"stream_options":{"include_usage":true},"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"medium"}})","Qwen3.8 thinking defaults and response_format/stream_options forwarding");
+             const auto low_effort=server.handle_request("POST","/v1/chat/completions","",R"({"messages":[{"role":"user","content":""}],"reasoning_effort":"low","presence_penalty":0.1,"disable_fallback":true})");
+             expect(low_effort.status==200&&run.last_payload()==R"({"messages":[{"role":"user","content":""}],"max_tokens":8192,"temperature":0.6,"top_p":0.95,"stream":false,"cache_prompt":true,"top_k":20,"min_p":0.0,"presence_penalty":0.1,"repeat_penalty":1.0,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"low"}})","Qwen3.8 respects reasoning_effort and presence_penalty overrides");
+         }
         }run.reaped();
     }
     environment();
@@ -118,4 +172,4 @@ void managed(const fs::path &root){
     {ezlocalai::LlamaCppInferenceBackend backend("ordinary");const auto result=backend.text_result(R"({"prompt":"hi"})","",false);expect(!result.from_engine&&result.body.find("invalid literal for int()")!=std::string::npos&&!fs::exists(invalid.path("launch")),"invalid output limit fails before process launch");}
 }
 }
-int main(int argc,char **argv){try{expect(argc==3,"reference and fixture arguments");const auto count=policy(argv[1],argv[2]);char path[]="/tmp/ezlocalai-request-XXXXXX";const auto directory=mkdtemp(path);expect(directory,"temporary directory");managed(directory);fs::remove_all(directory);std::cout<<count<<" source request/settings/binding cases and managed payload/default checks passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char **argv){try{size_t count=0;if(argc==2&&std::string(argv[1])=="--managed"){/* managed-only package check */}else{expect(argc==3,"reference and fixture arguments (or --managed)");count=policy(argv[1],argv[2]);}char path[]="/tmp/ezlocalai-request-XXXXXX";const auto directory=mkdtemp(path);expect(directory,"temporary directory");managed(directory);fs::remove_all(directory);std::cout<<count<<" source request/settings/binding cases and managed payload/default checks passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

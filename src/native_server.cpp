@@ -8602,11 +8602,11 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
     std::string profile;
     if (realtime_audio_model(model)) profile = R"({"temperature":0.0,"top_p":1.0,"top_k":0,"min_p":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})";
     else if (inkling) profile = R"({"temperature":1.0,"top_p":1.0,"top_k":0,"min_p":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"reasoning_effort":"high"}})";
-    else if (qwen) profile = R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"xhigh"}})";
+    else if (qwen) profile = R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"medium"}})";
     else if (llm_minicpm5_model(model)) profile = R"({"temperature":1.0,"top_p":0.95,"min_p":0.0,"chat_template_kwargs":{"enable_thinking":false}})";
     else if (const auto it = profiles.find(model); it != profiles.end()) profile = it->second;
-    else if (small_instruct.count(model)) profile = R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})";
-    else if (regular_instruct.count(model)) profile = R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})";
+    else if (small_instruct.count(model)) profile = R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})";
+    else if (regular_instruct.count(model)) profile = R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})";
     else return json_object_from_ordered_entries(data);
     // Reuse the same last-key-wins parser without rescanning a long prompt
     // for every sampling/reasoning field.
@@ -8618,8 +8618,13 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
         for (const auto &item : json_object_ordered_entries(user_options)) ordered_json_upsert(&options, item);
     const auto effort = json_object_field(request_fields, "reasoning_effort", "null");
     erase(data, "reasoning_effort");
-    if (effort != "null" && (qwen || !json_object_field(json_object_from_ordered_entries(options), "reasoning_effort", "").empty()))
-        ordered_json_upsert(&options, {"reasoning_effort", effort});
+    if (effort != "null" && (qwen || !json_object_field(json_object_from_ordered_entries(options), "reasoning_effort", "").empty())) {
+        if (qwen && !llm_output_falsey(effort) && to_lower(python_str_from_json_value(effort)) == "none") {
+            ordered_json_upsert(&options, {"enable_thinking", "false"});
+        } else {
+            ordered_json_upsert(&options, {"reasoning_effort", effort});
+        }
+    }
     if (qwen) {
         const auto reasoning = json_object_field(request_fields, "reasoning", "null");
         if (!reasoning.empty() && reasoning.front() == '{') {
@@ -8639,13 +8644,18 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
             if (effort_value != "null" && !no_effort) ordered_json_upsert(&options, {"reasoning_effort", effort_value});
         }
         if (json_object_field(json_object_from_ordered_entries(options), "enable_thinking", "null") == "false") {
-            for (const auto &item : json_object_ordered_entries(R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repetition_penalty":1.0})")) ordered_json_upsert(&defaults, item);
+            for (const auto &item : json_object_ordered_entries(R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0})")) ordered_json_upsert(&defaults, item);
             erase(options, "reasoning_effort");
         }
     }
+    const auto has_explicit = [&](const std::string &key) {
+        const auto found = request_fields.find(key);
+        return found != request_fields.end() && found->second != "null";
+    };
     for (const auto &item : defaults) {
-        // Native model profiles preserve explicit request sampling.
-        if ((inkling || realtime_audio_model(model)) && item.first != "chat_template_kwargs" && request_fields.count(item.first)) continue;
+        // Respect explicit caller-supplied sampling overrides across all models.
+        if (item.first != "chat_template_kwargs" && (has_explicit(item.first) ||
+                (item.first == "repetition_penalty" && has_explicit("repeat_penalty")))) continue;
         ordered_json_upsert(&data, {item.first, item.first == "chat_template_kwargs" ? json_object_from_ordered_entries(options) : item.second});
     }
     return json_object_from_ordered_entries(data);
@@ -8673,6 +8683,10 @@ std::string llm_engine_request(const std::string &body, bool chat_mode, const st
     }
     const auto penalty = json_object_field(request_fields, "repeat_penalty", json_object_field(request_fields, "repetition_penalty", ""));
     if (!penalty.empty()) fields.push_back({"repeat_penalty", penalty});
+    for (const auto *key : {"stop", "response_format", "seed", "stream_options"}) {
+        const auto value = json_object_field(request_fields, key, "");
+        if (!value.empty() && value != "null") fields.push_back({key, value});
+    }
     if (chat_mode) {
         const auto options = json_object_field(request_fields, "chat_template_kwargs", "");
         if (!options.empty()) fields.push_back({"chat_template_kwargs", options});

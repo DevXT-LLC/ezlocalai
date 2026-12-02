@@ -1,6 +1,6 @@
 diff --git a/common/checkpoint-retention.h b/common/checkpoint-retention.h
 new file mode 100644
-index 000000000..2deef1ce1
+index 0000000..2deef1c
 --- /dev/null
 +++ b/common/checkpoint-retention.h
 @@ -0,0 +1,52 @@
@@ -57,7 +57,7 @@ index 000000000..2deef1ce1
 +    }
 +}
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 86b7e05a4..f903633d1 100644
+index 86b7e05..f903633 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -16,6 +16,7 @@
@@ -132,10 +132,10 @@ index 86b7e05a4..f903633d1 100644
          auto ckpt = std::make_shared<common_prompt_checkpoint>();
          auto & cur = *ckpt;
 diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
-index f4159654f..d0b7ee163 100644
+index 86b64b0..e67e91c 100644
 --- a/tools/server/server-slot-sched.cpp
 +++ b/tools/server/server-slot-sched.cpp
-@@ -62,14 +62,98 @@ server_prompt_reuse server_prompt::get_reuse(int32_t n_prefix, bool has_new_toke
+@@ -62,14 +62,111 @@ server_prompt_reuse server_prompt::get_reuse(int32_t n_prefix, bool has_new_toke
  // server_prompt_cache
  //
  
@@ -232,6 +232,19 @@ index f4159654f..d0b7ee163 100644
 +    return result;
 +}
 +
++std::list<server_prompt_cache_state>::iterator find_lru_victim(
++        std::list<server_prompt_cache_state> & states,
++        std::list<server_prompt_cache_state>::const_iterator protected_state) {
++    auto victim = states.end();
++    for (auto it = states.begin(); it != states.end(); ++it) {
++        if (it == protected_state) continue;
++        if (victim == states.end() || it->lru_tick < victim->lru_tick) {
++            victim = it;
++        }
++    }
++    return victim;
++}
++
 +} // namespace
 +
 +size_t server_prompt_cache::size() const {
@@ -239,7 +252,7 @@ index f4159654f..d0b7ee163 100644
  }
  
  size_t server_prompt_cache::n_tokens() const {
-@@ -82,8 +166,8 @@ size_t server_prompt_cache::n_tokens() const {
+@@ -82,8 +179,8 @@ size_t server_prompt_cache::n_tokens() const {
      return res;
  }
  
@@ -250,7 +263,13 @@ index f4159654f..d0b7ee163 100644
      if (!common_state_storage_enabled()) clear_spare();
      // first check if the current state is contained fully in the cache
      for (auto it = states.begin(); it != states.end(); ++it) {
-@@ -95,25 +179,19 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+@@ -91,29 +188,25 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+ 
+         if (cur_lcp_len == (int) prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora)) {
+             SRV_TRC("%s", " - prompt is already in the cache, skipping\n");
++            it->lru_tick = ++lru_clock;
++            states.splice(states.end(), states, it);
+             return nullptr;
          }
      }
  
@@ -281,7 +300,7 @@ index f4159654f..d0b7ee163 100644
  
      // skip over-limit entries to avoid disturbing the cache
      if (limit_size > 0 && state_size_new > limit_size) {
-@@ -122,10 +200,12 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+@@ -122,10 +215,12 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
          return nullptr;
      }
  
@@ -296,24 +315,28 @@ index f4159654f..d0b7ee163 100644
          SRV_WRN("%s", " - insufficient cache room to save outgoing state while preserving requested prompt; skipping save\n");
          return nullptr;
      }
-@@ -151,7 +231,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+@@ -151,16 +246,14 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
  
      if (limit_size > 0) {
          // make room before allocating the new vectors to avoid breaching the limit
 -        while (!states.empty() && size() + state_size_new > limit_size) {
+-            auto victim = states.begin();
+-            if (victim == protected_state) {
+-                ++victim;
+-            }
 +        while (!states.empty() && prompt_cache_bytes(&states, nullptr, &prompt, data_size) > limit_size) {
-             auto victim = states.begin();
-             if (victim == protected_state) {
-                 ++victim;
-@@ -161,6 +241,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
++            auto victim = find_lru_victim(states, protected_state);
+             if (victim == states.end()) {
+                 return nullptr;
              }
-             SRV_WRN(" - making room for prompt cache entry, removing oldest entry (size = %.3f MiB)\n",
+-            SRV_WRN(" - making room for prompt cache entry, removing oldest entry (size = %.3f MiB)\n",
++            SRV_WRN(" - making room for prompt cache entry, removing least-recently-used entry (size = %.3f MiB)\n",
                      victim->size() / (1024.0 * 1024.0));
 +
              states.erase(victim);
          }
      }
-@@ -169,7 +250,8 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+@@ -169,7 +262,8 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
      try {
          state_data_tgt.resize(state_size_tgt);
          state_data_dft.resize(state_size_dft);
@@ -323,7 +346,7 @@ index f4159654f..d0b7ee163 100644
              return nullptr;
          }
          states.push_back({
-@@ -184,6 +266,11 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+@@ -184,6 +278,12 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
                  /*.spec =*/ std::move(spec_state),
              },
          });
@@ -332,6 +355,94 @@ index f4159654f..d0b7ee163 100644
 +            states.pop_back();
 +            return nullptr;
 +        }
++        states.back().lru_tick = ++lru_clock;
      } catch (const std::bad_alloc & e) {
          SRV_ERR("failed to allocate memory for prompt cache state: %s\n", e.what());
  
+@@ -260,6 +360,10 @@ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_b
+         }
+     }
+ 
++    if (it_best != states.cend()) {
++        it_best->lru_tick = ++lru_clock;
++    }
++
+     return it_best;
+ }
+ 
+@@ -344,7 +448,12 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+             const size_t n = llama_state_seq_set_data_ext(ctx_tgt, data.data(), size, id_slot, 0);
+             if (n != size) {
+                 SRV_ERR("failed to restore state with size %zu\n", size);
+-                if (!retry) { states.erase(it_best); }
++                if (!retry) {
++                    states.erase(it_best);
++                } else {
++                    it_best->lru_tick = ++lru_clock;
++                    states.splice(states.end(), states, it_best);
++                }
+                 return false;
+             }
+         }
+@@ -357,7 +466,12 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+                 const size_t n = llama_state_seq_set_data_ext(ctx_dft, data.data(), size, id_slot, 0);
+                 if (n != size) {
+                     SRV_WRN("failed to restore state with size %zu\n", size);
+-                    if (!retry) { states.erase(it_best); }
++                    if (!retry) {
++                        states.erase(it_best);
++                    } else {
++                        it_best->lru_tick = ++lru_clock;
++                        states.splice(states.end(), states, it_best);
++                    }
+                     return false;
+                 }
+             }
+@@ -393,9 +507,10 @@ void server_prompt_cache::update() {
+     if (limit_size > 0) {
+         if (size() > limit_size) clear_spare();
+         while (!states.empty() && size() > limit_size) {
+-            SRV_WRN(" - cache size limit reached, removing oldest entry (size = %.3f MiB)\n", states.front().size() / (1024.0 * 1024.0));
++            auto victim = find_lru_victim(states, states.cend());
++            SRV_WRN(" - cache size limit reached, removing least-recently-used entry (size = %.3f MiB)\n", victim->size() / (1024.0 * 1024.0));
+ 
+-            states.pop_front();
++            states.erase(victim);
+         }
+     }
+ 
+@@ -407,10 +522,11 @@ void server_prompt_cache::update() {
+ 
+     if (limit_tokens > 0) {
+         while (!states.empty() && n_tokens() > limit_tokens_cur) {
+-            SRV_WRN(" - cache token limit (%zu, est: %zu) reached, removing oldest entry (size = %.3f MiB)\n",
+-                    limit_tokens, limit_tokens_cur, states.front().size() / (1024.0 * 1024.0));
++            auto victim = find_lru_victim(states, states.cend());
++            SRV_WRN(" - cache token limit (%zu, est: %zu) reached, removing least-recently-used entry (size = %.3f MiB)\n",
++                    limit_tokens, limit_tokens_cur, victim->size() / (1024.0 * 1024.0));
+ 
+-            states.pop_front();
++            states.erase(victim);
+         }
+     }
+ 
+diff --git a/tools/server/server-slot-sched.h b/tools/server/server-slot-sched.h
+index f8df0a0..70021e2 100644
+--- a/tools/server/server-slot-sched.h
++++ b/tools/server/server-slot-sched.h
+@@ -76,6 +76,7 @@ struct server_prompt_data {
+ struct server_prompt_cache_state {
+     server_prompt prompt;
+     server_prompt_data data;
++    mutable uint64_t lru_tick = 0;
+ 
+     size_t size() const {
+         size_t res = data.size();
+@@ -97,6 +98,7 @@ struct server_prompt_cache {
+     }
+ 
+     std::list<server_prompt_cache_state> states;
++    mutable uint64_t lru_clock = 0;
+ 
+     // At most one consumed snapshot pair, charged to the same byte budget.
+     server_prompt_data spare;

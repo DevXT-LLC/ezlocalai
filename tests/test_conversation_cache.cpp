@@ -23,6 +23,24 @@ static server_prompt prompt(int branch, int count = 128) {
     for (int i = 0; i < count; ++i) tokens.push_back(i < 64 ? i : branch * 1000 + i);
     return {server_tokens(tokens, false), {}};
 }
+static server_prompt long_prompt(int branch, int shared_prefix, int total_len,
+                                 const std::vector<int> & checkpoint_positions = {}) {
+    llama_tokens tokens;
+    tokens.reserve(total_len);
+    for (int i = 0; i < total_len; ++i) {
+        tokens.push_back(i < shared_prefix ? (i + 1) : (branch * 1000000 + i));
+    }
+    server_prompt result{server_tokens(tokens, false), {}};
+    for (int pos : checkpoint_positions) {
+        auto ckpt = std::make_shared<common_prompt_checkpoint>();
+        ckpt->n_tokens = pos;
+        ckpt->pos_min = 0;
+        ckpt->pos_max = pos > 0 ? pos - 1 : 0;
+        ckpt->data_tgt = {1, 2, 3};
+        result.checkpoints.push_back(std::move(ckpt));
+    }
+    return result;
+}
 static void policy() {
     auto a = prompt(1), b = prompt(2), c = prompt(3);
     server_prompt_cache cache(2, 4096);
@@ -45,6 +63,161 @@ static void policy() {
     check(tight.size() == 600 * 1024, "no transient cache-budget overrun");
     check(tight.alloc(c, 2 * 1024 * 1024, 0, &request) == nullptr, "oversize snapshot is rejected");
     check(tight.states.size() == 1, "oversize snapshot does not disturb requested cache");
+
+    // Bug A: unnamed incoming request displacing a named resident conversation
+    // must still trigger update_cache so slot 0's named state is not clobbered.
+    {
+        server_slot_sched sched;
+        sched.slot_prompt_similarity = 0.1f;
+        auto resident_prompt = prompt(1, 128);
+        server_task prev_named;
+        prev_named.params.prompt_cache_key = "conv-A";
+        server_slot_info slot0;
+        slot0.id = 0;
+        slot0.prompt = &resident_prompt;
+        slot0.task_prev = &prev_named;
+
+        server_task incoming_unnamed;
+        incoming_unnamed.tokens = prompt(1, 128).tokens.clone(); // high overlap (f_keep >= 0.5)
+        const auto plan_unnamed = sched.select({slot0}, incoming_unnamed, {}, &cache);
+        check(plan_unnamed.id_slot == 0 && plan_unnamed.update_cache,
+              "unnamed incoming request must save named resident conversation before switching");
+
+        server_task incoming_same;
+        incoming_same.params.prompt_cache_key = "conv-A";
+        incoming_same.tokens = prompt(1, 128).tokens.clone();
+        const auto plan_same = sched.select({slot0}, incoming_same, {}, &cache);
+        check(plan_same.id_slot == 0 && !plan_same.update_cache,
+              "same prompt_cache_key continuation avoids redundant save");
+
+        server_task prev_unnamed;
+        slot0.task_prev = &prev_unnamed;
+        server_task incoming_named;
+        incoming_named.params.prompt_cache_key = "conv-B";
+        incoming_named.tokens = prompt(1, 128).tokens.clone();
+        const auto plan_named = sched.select({slot0}, incoming_named, {}, &cache);
+        check(plan_named.id_slot == 0 && plan_named.update_cache,
+              "named incoming request saves unnamed resident conversation");
+
+        const auto plan_both_unnamed = sched.select({slot0}, incoming_unnamed, {}, &cache);
+        check(plan_both_unnamed.id_slot == 0 && !plan_both_unnamed.update_cache,
+              "two unnamed requests with high overlap retain legacy behavior");
+    }
+
+    // Bug B: LRU eviction refreshes recency on hit instead of blind FIFO.
+    {
+        server_prompt_cache lru(2, 4096);
+        auto *state_a = lru.alloc(a, 768 * 1024, 0);
+        auto *state_b = lru.alloc(b, 768 * 1024, 0);
+        check(state_a != nullptr && state_b != nullptr, "LRU setup");
+        // Duplicate hit refreshes A's recency above B.
+        check(lru.alloc(a, 768 * 1024, 0) == nullptr, "duplicate hit skips re-alloc");
+        // Saving C without protected request must evict LRU (B), keeping A.
+        check(lru.alloc(c, 768 * 1024, 0) != nullptr, "LRU alloc C");
+        auto hit_a = find_best(lru, c, a.tokens);
+        auto hit_b = find_best(lru, c, b.tokens);
+        check(hit_a != lru.states.end() && &*hit_a == state_a, "recently-touched A survives LRU eviction");
+        check(hit_b == lru.states.end(), "least-recently-used B is evicted");
+
+        // find_better hit refreshes recency for update() eviction as well.
+        server_prompt_cache lru_update(2, 4096);
+        auto *u_a = lru_update.alloc(a, 512 * 1024, 0);
+        auto *u_b = lru_update.alloc(b, 512 * 1024, 0);
+        check(u_a != nullptr && u_b != nullptr, "LRU update setup");
+        check(find_best(lru_update, c, a.tokens) != lru_update.states.end(), "touch A via find_better");
+        lru_update.limit_size = 600 * 1024;
+        lru_update.update();
+        check(lru_update.states.size() == 1 && &lru_update.states.front() == u_a,
+              "update() evicts least-recently-used B and retains recently-hit A");
+    }
+
+    // Bug C: checkpoint-aware ranking and 2048-token prefix sharing threshold.
+    {
+        server_prompt_cache prefix_cache(16, 4096);
+        // 160K cached conversation sharing a 20K system prefix (ratio 0.125 < 0.25,
+        // but lcp = 20000 >= 2048) with a prefix anchor checkpoint at 16384.
+        auto long_cached = long_prompt(1, 20000, 160000, {16384, 140000});
+        auto *saved_long = prefix_cache.alloc(long_cached, 1024, 0);
+        check(saved_long != nullptr, "cache 160K conversation");
+        auto new_conv = long_prompt(2, 20000, 22000);
+        server_prompt empty_slot;
+        int lcp = 0;
+        auto found = prefix_cache.find_better(empty_slot, new_conv.tokens, {}, lcp);
+        check(found != prefix_cache.states.end() && &*found == saved_long && lcp == 20000,
+              "new conversation reuses 20K system prefix from 160K cached conversation");
+
+        // Short irrelevant prefix (< 2048 and < 25%) is still ignored.
+        server_prompt_cache short_prefix_cache(4, 4096);
+        auto big_cached = long_prompt(1, 500, 10000);
+        check(short_prefix_cache.alloc(big_cached, 1024, 0) != nullptr, "cache 10K conversation");
+        auto unrelated = long_prompt(2, 500, 3000);
+        check(find_best(short_prefix_cache, empty_slot, unrelated.tokens) == short_prefix_cache.states.end(),
+              "short shared prefix below both 2048 tokens and 25% is skipped");
+
+        // Checkpoint-aware ranking: candidate with higher raw LCP (25K) but no
+        // checkpoint <= 25K (effective reuse = 0) must lose to candidate with
+        // lower raw LCP (20K) and a checkpoint at 18K (effective reuse = 18K).
+        server_prompt_cache ckpt_cache(16, 4096);
+        auto high_lcp_no_ckpt = long_prompt(1, 25000, 40000, {30000, 38000});
+        auto lower_lcp_with_ckpt = long_prompt(2, 20000, 40000, {18000, 35000});
+        auto *saved_no_ckpt = ckpt_cache.alloc(high_lcp_no_ckpt, 1024, 0);
+        auto *saved_with_ckpt = ckpt_cache.alloc(lower_lcp_with_ckpt, 1024, 0);
+        check(saved_no_ckpt != nullptr && saved_with_ckpt != nullptr, "cache checkpoint candidates");
+        auto target = long_prompt(3, 25000, 26000);
+        // Make target share 20000 with lower_lcp_with_ckpt and 25000 with high_lcp_no_ckpt
+        // (both share tokens [0, 20000), and high_lcp_no_ckpt + target also share [20000, 25000)).
+        auto best_ckpt = ckpt_cache.find_better(empty_slot, target.tokens, {}, lcp);
+        check(best_ckpt != ckpt_cache.states.end() && &*best_ckpt == saved_with_ckpt,
+              "checkpoint-aware find_better prefers 18K reusable checkpoint over 0-reuse 25K raw LCP");
+        // Even if the resident slot has raw LCP 25K with no usable checkpoint,
+        // find_better must still prefer the cached 18K checkpoint candidate.
+        auto beat_resident = ckpt_cache.find_better(high_lcp_no_ckpt, target.tokens, {}, lcp);
+        check(beat_resident != ckpt_cache.states.end() && &*beat_resident == saved_with_ckpt,
+              "cached checkpoint candidate beats unrewindable resident slot");
+    }
+
+    // Qwen3.8 sampling overrides, non-thinking presence_penalty default, and
+    // standard OpenAI/llama.cpp request field forwarding.
+    {
+        const auto qwen_defaults = ezlocalai::llm_model_request_settings(
+            R"({"messages":[{"role":"user","content":"hi"}]})", "unsloth/Qwen3.8-27B-GGUF");
+        check(qwen_defaults.find(R"("temperature":0.6)") != std::string::npos &&
+              qwen_defaults.find(R"("top_p":0.95)") != std::string::npos &&
+              qwen_defaults.find(R"("top_k":20)") != std::string::npos &&
+              qwen_defaults.find(R"("min_p":0.0)") != std::string::npos &&
+              qwen_defaults.find(R"("presence_penalty":0.0)") != std::string::npos &&
+              qwen_defaults.find(R"("enable_thinking":true)") != std::string::npos &&
+              qwen_defaults.find(R"("reasoning_effort":"medium")") != std::string::npos,
+              "Qwen3.8 thinking defaults");
+
+        const auto qwen_override = ezlocalai::llm_model_request_settings(
+            R"({"messages":[{"role":"user","content":"hi"}],"temperature":0.2,"top_p":0.85,"top_k":40,"min_p":0.05,"presence_penalty":0.1,"repeat_penalty":1.05,"reasoning_effort":"low"})",
+            "unsloth/Qwen3.8-27B-GGUF");
+        check(qwen_override.find(R"("temperature":0.2)") != std::string::npos &&
+              qwen_override.find(R"("top_p":0.85)") != std::string::npos &&
+              qwen_override.find(R"("top_k":40)") != std::string::npos &&
+              qwen_override.find(R"("min_p":0.05)") != std::string::npos &&
+              qwen_override.find(R"("presence_penalty":0.1)") != std::string::npos &&
+              qwen_override.find(R"("repeat_penalty":1.05)") != std::string::npos &&
+              qwen_override.find(R"("reasoning_effort":"low")") != std::string::npos,
+              "Qwen3.8 preserves explicit caller sampling and reasoning overrides");
+
+        const auto qwen_no_think = ezlocalai::llm_model_request_settings(
+            R"({"messages":[{"role":"user","content":"hi"}],"chat_template_kwargs":{"enable_thinking":false}})",
+            "unsloth/Qwen3.8-27B-GGUF");
+        check(qwen_no_think.find(R"("presence_penalty":0.0)") != std::string::npos &&
+              qwen_no_think.find(R"("enable_thinking":false)") != std::string::npos,
+              "Qwen3.8 non-thinking defaults presence_penalty to 0.0 instead of 1.5");
+
+        const auto forwarded = ezlocalai::llm_engine_request(
+            R"({"messages":[{"role":"user","content":"code"}],"stop":["END"],"response_format":{"type":"json_object"},"seed":42,"stream_options":{"include_usage":true}})",
+            true, "1024", "");
+        check(forwarded.find(R"("stop":["END"])") != std::string::npos &&
+              forwarded.find(R"("response_format":{"type":"json_object"})") != std::string::npos &&
+              forwarded.find(R"("seed":42)") != std::string::npos &&
+              forwarded.find(R"("stream_options":{"include_usage":true})") != std::string::npos,
+              "llm_engine_request forwards stop, response_format, seed and stream_options");
+    }
 
     const std::string base = R"({"messages":[{"role":"user","content":"unchanged"}],"temperature":0,)";
     const auto keyed = ezlocalai::llm_engine_request(base + R"("prompt_cache_key":"workconductor:agent:conversation"})", true, "16", "");

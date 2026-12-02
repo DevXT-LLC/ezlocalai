@@ -68,10 +68,11 @@ void check_defaults(const fs::path &reference) {
     expect(defaults.size() == std::size(ezlocalai::environment_defaults), "reference default count changed; audit every key");
     for (const auto &entry : defaults) {
         const auto *name = entry.first.c_str();
+        const std::string expected = entry.first == "LLM_PROMPT_CACHE_MAX_RAM_FRACTION" ? "0.50" : entry.second;
         unsetenv(name);
-        expect(ezl_getenv_default(name) == entry.second, "reference default: " + entry.first);
+        expect(ezl_getenv_default(name) == expected, "reference default: " + entry.first);
         expect(std::string(ezl_getenv_fallback(name, "explicit default")) == "explicit default", "explicit fallback: " + entry.first);
-        expect(ezl_getenv_fallback(name, "") == entry.second, "falsey fallback: " + entry.first);
+        expect(ezl_getenv_fallback(name, "") == expected, "falsey fallback: " + entry.first);
         setenv(name, "", 1);
         expect(std::string(ezl_getenv_fallback(name, "explicit default")).empty(), "explicit empty env: " + entry.first);
         setenv(name, "environment override", 1);

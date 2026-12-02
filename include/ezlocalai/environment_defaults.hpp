@@ -92,7 +92,7 @@ inline constexpr std::pair<std::string_view, std::string_view> environment_defau
     {"LLM_MODEL_RESIDENCY_MARGIN_GB", "1.5"},
     {"LLM_PROMPT_CACHE_MIB", "auto"},
     {"LLM_PROMPT_CACHE_RAM_MARGIN_MIB", "4096"},
-    {"LLM_PROMPT_CACHE_MAX_RAM_FRACTION", "0.25"},
+    {"LLM_PROMPT_CACHE_MAX_RAM_FRACTION", "0.50"},
     {"LLM_PROMPT_CACHE_ALLOW_UNSAFE", "false"},
     {"LLM_MAX_TOKENS", "65536"},
     {"REASONING_BUDGET", "-1"},
