@@ -2,6 +2,37 @@
 
 The goal remains behavior parity with ezlocalai within the scope below, with all first-party executable code implemented in C++. It is **not complete**.
 
+## llama.cpp v1.1.1 and Qwen4 on xt-3090 (2026-12-04)
+
+The native engine now pins the commit behind upstream v1.1.1,
+`1579b02545274244eb159d204218d8dfab37baf0`. The release includes our previous
+Qwen4 snapshot. All nine worker patches apply as shipped. The migration test
+covers removal of the old snapshot stack, a fresh release install, repeated
+application and partial-stack recovery. The three pristine and eighteen managed
+source fingerprints match, and the platform Compose gate passed. An isolated
+CUDA image rebuilt llama-server from the tag and passed the management CLI,
+engine contract and managed patch tests (3/3). The binary reported commit
+`1579b0254`, build 12977.
+
+On the preceding engine snapshot, 73 profile trials on the physical
+RTX 3090 Ti produced 66 successes and seven memory-limit failures. At 98,304
+uncached input tokens, switching from UD-IQ4_XS to UD-IQ3_XXS and increasing
+the target batch raised prefill from 2,829 to 4,603 tokens/s. Decode held at
+127 tokens/s. The selected 262,144-token profile uses a target batch and
+microbatch of 2,048, two-token MTP with a draft microbatch of 512, q4_0 KV and
+the GPU vision projector. A 97,487-token synthetic code-review request with
+768 output tokens finished in 27.97 s, compared with 41.80 s on the old
+profile. Pinned router text, tool, vision and a 94,725-token retrieval passed.
+The local perplexity corpus covers code and documentation. General coding
+accuracy and performance on other GPUs were outside the comparison.
+
+The measured worker image was `sha256:1a563ef1db6c53923d57797723629fad04ba3aa425acdf50a051eb7791fefd29`.
+The profile rollback is `ezlocalai-rollback:xt-3090-iq4-196k-20261204`. The
+six pre-release worker images are tagged `ezlocalai-rollback:pre-v111-066a6a4-20261204`.
+[Benchmark data](tests/fixtures/qwen4_3090_quant_settings_20261204_validation.json)
+and [the deployment profile](https://github.com/DevXT-LLC/containers/pull/178)
+record the inputs and settings.
+
 ## Qwen4-35B-A3B and llama.cpp master (2026-12-03)
 
 Pinned the upstream Qwen4 snapshot `59b716523`. All nine managed patches pass

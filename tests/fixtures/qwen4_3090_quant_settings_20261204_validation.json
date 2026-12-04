@@ -1,0 +1,245 @@
+{
+  "worker": "DevXT3090V",
+  "gpu": "RTX 3090 Ti 24 GiB",
+  "date": "2026-12-04",
+  "ezlocalai_revision": "066a6a44bd1cf940975ca2e68edccb728fbfad0d",
+  "image": "sha256:1a563ef1db6c53923d57797723629fad04ba3aa425acdf50a051eb7791fefd29",
+  "model": "unsloth/Qwen4-35B-A3B-GGUF",
+  "model_revision": "3ef64303abd0e81681d257437fc35d1ab0d49519",
+  "quality_corpus_sha256": "458ef4e966d760019760e9a25cde865c0e5306dfc62f57caf1195a5fea9a9748",
+  "quality_chunks": 48,
+  "quality_chunk_context": 512,
+  "quality_perplexity": {
+    "UD-Q3_K_XL": 3.8928,
+    "UD-IQ3_S": 3.8641,
+    "UD-IQ3_XXS": 3.8714,
+    "UD-IQ4_XS": 3.9632
+  },
+  "selected": {
+    "quant": "UD-IQ3_XXS",
+    "context": 262144,
+    "batch": 2048,
+    "ubatch": 2048,
+    "mtp": 2,
+    "options": {
+      "draftub": 512
+    }
+  },
+  "selected_environment": {
+    "QUANT_TYPE": "UD-IQ3_XXS",
+    "LLM_MAX_TOKENS": "262144",
+    "LLM_BATCH_SIZE": "2048",
+    "LLM_UBATCH_SIZE": "2048",
+    "LLAMA_CPP_EXTRA_ARGS": "--fit off --spec-draft-type-k q4_0 --spec-draft-type-v q4_0 --spec-draft-n-ubatch 512",
+    "MTP_SPEC_DRAFT_N_MAX": "2"
+  },
+  "routed_smoke": {
+    "worker": "DevXT3090V",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF",
+    "text": "READY",
+    "vision": "Router",
+    "tool": {
+      "name": "get_weather",
+      "arguments": "{\"city\":\"Boston\"}"
+    }
+  },
+  "routed_long_chat": {
+    "worker": "DevXT3090V",
+    "wall_seconds": 20.919,
+    "usage": {
+      "completion_tokens": 9,
+      "prompt_tokens": 94725,
+      "total_tokens": 94734,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    },
+    "returned_verification_code": true
+  },
+  "production_benchmarks": {
+    "cold": [
+      {
+        "cache_n": 0,
+        "prompt_n": 65536,
+        "prompt_ms": 13784.639,
+        "prompt_per_token_ms": 0.21033689880371093,
+        "prompt_per_second": 4754.277569401709,
+        "predicted_n": 96,
+        "predicted_ms": 663.036,
+        "predicted_per_token_ms": 6.979326315789473,
+        "predicted_per_second": 143.2803045385168,
+        "draft_n": 76,
+        "draft_n_accepted": 57
+      },
+      {
+        "cache_n": 0,
+        "prompt_n": 98304,
+        "prompt_ms": 21354.583,
+        "prompt_per_token_ms": 0.21723005167643228,
+        "prompt_per_second": 4603.414639377412,
+        "predicted_n": 96,
+        "predicted_ms": 750.84,
+        "predicted_per_token_ms": 7.9035789473684215,
+        "predicted_per_second": 126.5249587129082,
+        "draft_n": 75,
+        "draft_n_accepted": 57
+      },
+      {
+        "cache_n": 0,
+        "prompt_n": 261888,
+        "prompt_ms": 68053.8,
+        "prompt_per_token_ms": 0.25985841275659827,
+        "prompt_per_second": 3848.2494732109008,
+        "predicted_n": 96,
+        "predicted_ms": 1160.552,
+        "predicted_per_token_ms": 12.216336842105262,
+        "predicted_per_second": 81.85759879781347,
+        "draft_n": 75,
+        "draft_n_accepted": 57
+      }
+    ],
+    "full_image": {
+      "answer": "Router",
+      "wall_s": 1.727
+    },
+    "minimum_free_MiB": 445
+  },
+  "rollback": "ezlocalai-rollback:xt-3090-iq4-196k-20261204",
+  "selected_tensor_type_ids": {
+    "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf": {
+      "0": 335,
+      "1": 1,
+      "8": 382,
+      "12": 25,
+      "14": 31,
+      "18": 48,
+      "20": 1,
+      "21": 40,
+      "23": 24,
+      "30": 24
+    },
+    "Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf": {
+      "20": 1
+    },
+    "mmproj-BF16.gguf": {
+      "0": 224,
+      "30": 110
+    }
+  },
+  "assets": {
+    "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf": "63ad2e3c3a7c34cc35d68f94e57a9de3b809831f869510fc2a31663874f21f74",
+    "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+    "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf": "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+    "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+    "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf": "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c",
+    "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+    "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf": "3ecae346a732f093669d01389afa4f2c3a2cf5cc0642a4fc58e4cc2733050967",
+    "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+    "mmproj-BF16.gguf": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+  },
+  "method": {
+    "scope": "One physical RTX 3090 Ti. Single inference slot, Flash Attention, GPU text layers, lazy CPU engram, matching tokenizer and prompt token IDs. Fresh engine per profile. Zero cached tokens for cold timings. GPU headroom sampled each second and after a 704 x 320 image.",
+    "cold_prompt_sha256": "a8d8faafe89bd2dbbcb15af83561b430a6335b38ac66ffac8288fbd27534c14a",
+    "timing_columns": [
+      "evaluated_input_tokens",
+      "cached_input_tokens",
+      "prefill_seconds",
+      "prefill_tokens_per_s",
+      "output_tokens",
+      "decode_tokens_per_s"
+    ],
+    "review": "Synthetic code-review chat, 97,487 input tokens with a maximum of 768 generated tokens and thinking off.",
+    "quality": "llama-perplexity on 48 chunks at context 512 with q4_0 KV. The corpus interleaves 45-line slices of checkout files in order across 12 passes. This is a local code-and-docs metric.",
+    "quality_source_files": [
+      "README.md",
+      "src/llm_load.cpp",
+      "src/llm_batch.cpp",
+      "src/llm_catalog.cpp",
+      "src/llm_parameters.cpp",
+      "src/model_download.cpp",
+      "src/llm_slots.cpp",
+      "src/llm_stream.cpp",
+      "src/embedding_runtime.cpp",
+      "src/native_server.cpp",
+      "docker-compose-cuda.yml",
+      "CMakeLists.txt",
+      "PARITY_PROGRESS.md"
+    ],
+    "quality_uncertainty": "PPL values measure this corpus only. Hardware comparisons beyond xt-3090 and general coding accuracy were outside this experiment."
+  },
+  "profiles": [
+    {"quant": "UD-IQ4_XS", "context": 196608, "batch": 2048, "ubatch": 256, "mtp": 2, "draft_ubatch": 256, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 22.511, 2911.3, 96, 136.2]], "min_free_MiB": 551},
+    {"quant": "UD-IQ4_XS", "context": 196608, "batch": 4096, "ubatch": 512, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 17.249, 3799.4, 96, 134.1]], "min_free_MiB": 33},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 2048, "ubatch": 128, "mtp": 2, "draft_ubatch": 128, "projector": "gpu", "kv_key": "q4_0", "status": "error", "cold": [], "failure": "Remote end closed connection without response", "min_free_MiB": 49},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 4096, "ubatch": 512, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.756, 4159.4, 96, 84.7], [98304, 0, 24.131, 4073.7, 96, 72.9]], "min_free_MiB": 1017},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 4096, "ubatch": 1024, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 13.597, 4819.8, 96, 84.8], [98304, 0, 20.833, 4718.6, 96, 72.5]], "min_free_MiB": 457},
+    {"quant": "UD-IQ4_XS", "context": 196608, "batch": 1024, "ubatch": 512, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 17.356, 3776.0, 96, 141.7]], "vision_s": 0.438, "min_free_MiB": 107},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 1024, "ubatch": 512, "mtp": 2, "draft_ubatch": 512, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 17.477, 3749.9, 96, 143.0], [98304, 0, 26.716, 3679.6, 96, 126.7]], "vision_s": 2.086, "min_free_MiB": 243},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 1024, "ubatch": 768, "mtp": 2, "draft_ubatch": 768, "projector": "cpu", "kv_key": "q4_0", "status": "error", "cold": [], "failure": "engine exited at startup"},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 2048, "ubatch": 1536, "mtp": 0, "draft_ubatch": null, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 13.349, 4909.5, 96, 84.6], [98304, 0, 20.448, 4807.5, 96, 72.2]], "vision_s": 1.95, "min_free_MiB": 1033},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 13.597, 4820.0, 96, 84.8], [98304, 0, 20.819, 4721.8, 96, 72.3], [261888, 0, 64.298, 4073.0, 96, 41.9]], "vision_s": 0.893, "min_free_MiB": 435},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 1024, "ubatch": 384, "mtp": 2, "draft_ubatch": 384, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 19.853, 3301.1, 96, 144.9], [98304, 0, 30.569, 3215.8, 96, 125.7]], "vision_s": 2.09, "min_free_MiB": 515},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 1024, "ubatch": 768, "mtp": 2, "draft_ubatch": 128, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 18.328, 3575.8, 96, 141.4], [98304, 0, 28.271, 3477.2, 96, 122.8]], "vision_s": 2.12, "min_free_MiB": 351},
+    {"quant": "UD-IQ4_XS", "context": 262144, "batch": 1024, "ubatch": 1024, "mtp": 2, "draft_ubatch": 128, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 16.027, 4089.1, 96, 141.9], [98304, 0, 24.414, 4026.5, 96, 122.4]], "vision_s": 2.049, "min_free_MiB": 71},
+    {"quant": "UD-IQ4_XS", "context": 196608, "batch": 1024, "ubatch": 768, "mtp": 2, "draft_ubatch": 128, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 18.393, 3563.1, 96, 141.6]], "vision_s": 0.337, "min_free_MiB": 185},
+    {"quant": "UD-IQ4_XS", "context": 196608, "batch": 2048, "ubatch": 256, "mtp": 2, "draft_ubatch": 256, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 22.791, 2875.5, 96, 133.9], [98304, 0, 35.252, 2788.6, 96, 122.5]], "vision_s": 0.616, "min_free_MiB": 501, "rewrites": [{"shared_tokens": 0, "timing": [98304, 0, 35.423, 2775.1, 96, 127.0]}, {"shared_tokens": 73728, "timing": [98304, 0, 35.47, 2771.5, 96, 127.6]}, {"shared_tokens": 90112, "timing": [98304, 0, 35.471, 2771.4, 96, 137.8]}]},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 2048, "ubatch": 256, "mtp": 2, "draft_ubatch": 256, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 24.453, 2680.0, 96, 131.9], [98304, 0, 37.798, 2600.7, 96, 126.0]], "vision_s": 0.606, "min_free_MiB": 655},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 4096, "ubatch": 512, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 18.151, 3610.6, 96, 130.0], [98304, 0, 27.65, 3555.4, 96, 127.2]], "vision_s": 0.592, "min_free_MiB": 55},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 4096, "ubatch": 1024, "mtp": 2, "draft_ubatch": 1024, "projector": "gpu", "kv_key": "q4_0", "status": "error", "cold": [], "failure": "engine exited at startup"},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 4096, "ubatch": 1024, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 13.88, 4721.7, 96, 84.1], [98304, 0, 21.201, 4636.8, 96, 72.0]], "vision_s": 0.357, "min_free_MiB": 1373},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 8192, "ubatch": 2048, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 12.287, 5333.8, 96, 84.0], [98304, 0, 18.811, 5225.8, 96, 71.9]], "vision_s": 0.409, "min_free_MiB": 289},
+    {"quant": "UD-Q3_K_XL", "context": 196608, "batch": 4096, "ubatch": 768, "mtp": 2, "draft_ubatch": 768, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 16.894, 3879.2, 96, 135.5], [98304, 0, 25.842, 3804.1, 96, 130.1]], "vision_s": 0.97, "min_free_MiB": 619},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 1024, "ubatch": 512, "mtp": 2, "draft_ubatch": 256, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 18.477, 3546.8, 96, 138.1], [98304, 0, 28.154, 3491.6, 96, 126.5]], "vision_s": 0.538, "min_free_MiB": 409},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 1024, "ubatch": 768, "mtp": 2, "draft_ubatch": 256, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 18.709, 3502.8, 96, 137.8], [98304, 0, 28.745, 3419.8, 96, 127.0]], "vision_s": 0.557, "min_free_MiB": 129},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 1024, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.671, 4181.9, 96, 134.9], [98304, 0, 23.538, 4176.3, 96, 119.0]], "vision_s": 1.966, "min_free_MiB": 723},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 2048, "ubatch": 1536, "mtp": 2, "draft_ubatch": 384, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.535, 4218.7, 96, 131.5], [98304, 0, 23.622, 4161.5, 96, 126.4]], "vision_s": 2.026, "min_free_MiB": 289},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 4096, "ubatch": 2048, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 12.284, 5335.2, 96, 84.0], [98304, 0, 18.73, 5248.5, 96, 72.0]], "vision_s": 0.502, "min_free_MiB": 289},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 4096, "ubatch": 3072, "mtp": 0, "draft_ubatch": null, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 12.316, 5321.1, 96, 83.9], [98304, 0, 18.821, 5223.2, 96, 72.0]], "vision_s": 1.994, "min_free_MiB": 863},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 4096, "ubatch": 2560, "mtp": 0, "draft_ubatch": null, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 12.204, 5370.1, 96, 83.7], [98304, 0, 18.663, 5267.3, 96, 71.8]], "vision_s": 2.061, "min_free_MiB": 1413},
+    {"quant": "UD-Q3_K_XL", "context": 262144, "batch": 1024, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.481, 4233.3, 96, 135.2], [98304, 0, 23.5, 4183.2, 96, 119.4], [261888, 0, 73.816, 3547.9, 96, 81.4]], "vision_s": 2.119, "min_free_MiB": 707, "chat_turns": [{"timing": [74815, 0, 17.71, 4224.5, 2, 43.8], "wall_s": 18.436}, {"timing": [21318, 74816, 5.591, 3812.8, 4, 119.2], "wall_s": 5.639}]},
+    {"quant": "UD-Q3_K_XL", "context": 327680, "batch": 1024, "ubatch": 512, "mtp": 2, "draft_ubatch": 256, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[98304, 0, 28.348, 3467.8, 96, 122.3], [327424, 0, 115.647, 2831.2, 96, 75.6]], "vision_s": 2.759, "min_free_MiB": 601},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 4096, "ubatch": 512, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 18.486, 3545.1, 96, 127.5], [98304, 0, 28.113, 3496.7, 96, 128.5]], "vision_s": 0.58, "min_free_MiB": 1139},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 2, "draft_ubatch": 1024, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.476, 4234.6, 96, 134.5], [98304, 0, 23.451, 4192.0, 96, 128.2]], "vision_s": 0.592, "min_free_MiB": 117},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1536, "mtp": 2, "draft_ubatch": 1536, "projector": "gpu", "kv_key": "q4_0", "status": "error", "cold": [], "failure": "engine exited at startup"},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.544, 4216.2, 96, 131.6], [98304, 0, 23.626, 4160.8, 96, 130.1]], "vision_s": 0.538, "min_free_MiB": 643},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 4096, "ubatch": 2048, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 12.526, 5232.2, 96, 85.1], [98304, 0, 19.149, 5133.7, 96, 72.9]], "vision_s": 0.487, "min_free_MiB": 1373},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1536, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.665, 4183.6, 96, 133.6], [98304, 0, 23.73, 4142.6, 96, 124.8]], "vision_s": 0.571, "min_free_MiB": 109},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 4096, "ubatch": 4096, "mtp": 0, "draft_ubatch": null, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 11.799, 5554.2, 96, 85.3], [98304, 0, 17.977, 5468.5, 96, 72.9]], "vision_s": 2.026, "min_free_MiB": 845},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 4096, "ubatch": 4096, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "error", "cold": [], "failure": "Remote end closed connection without response", "min_free_MiB": 73},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 3072, "ubatch": 3072, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 11.924, 5496.1, 96, 84.3], [98304, 0, 18.409, 5340.0, 96, 72.4]], "vision_s": 0.489, "min_free_MiB": 815},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 768, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.228, 4606.0, 96, 133.3], [98304, 0, 21.382, 4597.4, 96, 130.1]], "vision_s": 2.084, "min_free_MiB": 427},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.597, 4201.8, 96, 130.3], [98304, 0, 23.595, 4166.3, 96, 129.6], [261888, 0, 74.042, 3537.0, 96, 83.8]], "vision_s": 0.566, "min_free_MiB": 625, "chat_turns": [{"timing": [74815, 0, 17.846, 4192.2, 2, 44.3], "wall_s": 18.621}, {"timing": [21318, 74816, 5.615, 3796.8, 4, 119.4], "wall_s": 5.661}]},
+    {"quant": "UD-IQ3_S", "context": 327680, "batch": 1024, "ubatch": 768, "mtp": 2, "draft_ubatch": 384, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[98304, 0, 30.1, 3265.9, 96, 122.1]], "vision_s": 0.486, "min_free_MiB": 65},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 1024, "ubatch": 1024, "mtp": 2, "draft_ubatch": 256, "projector": "gpu", "kv_key": "q8_0", "status": "error", "cold": [], "failure": "Remote end closed connection without response", "min_free_MiB": 143},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 768, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.135, 4636.6, 96, 135.1], [98304, 0, 21.373, 4599.4, 96, 128.7]], "vision_s": 2.12, "min_free_MiB": 427},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "cpu", "kv_key": "q8_0", "status": "ok", "cold": [[65536, 0, 15.941, 4111.1, 96, 129.1], [98304, 0, 24.225, 4058.0, 96, 125.8]], "vision_s": 2.214, "min_free_MiB": 815},
+    {"quant": "UD-IQ3_S", "context": 327680, "batch": 1024, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[98304, 0, 23.931, 4107.7, 96, 129.3], [327424, 0, 98.814, 3313.5, 96, 75.2]], "vision_s": 2.761, "min_free_MiB": 687},
+    {"quant": "UD-IQ4_XS", "context": 196608, "batch": 2048, "ubatch": 256, "mtp": 2, "draft_ubatch": 256, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 22.987, 2851.0, 96, 134.6]], "vision_s": 0.537, "min_free_MiB": 501, "review": {"timing": [97487, 0, 35.231, 2767.0, 768, 120.9], "wall_s": 41.795}},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.655, 4186.1, 96, 132.2]], "vision_s": 0.591, "min_free_MiB": 641, "review": {"timing": [97487, 0, 23.717, 4110.4, 768, 122.4], "wall_s": 30.241}},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 3072, "ubatch": 3072, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 11.975, 5472.9, 96, 85.1]], "vision_s": 0.478, "min_free_MiB": 815, "review": {"timing": [97487, 0, 18.299, 5327.5, 768, 72.7], "wall_s": 28.984}},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 768, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.174, 4623.6, 96, 131.1]], "vision_s": 2.292, "min_free_MiB": 427, "review": {"timing": [97487, 0, 21.35, 4566.1, 768, 121.1], "wall_s": 27.888}},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 1, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.982, 4100.6, 96, 125.5]], "vision_s": 0.574, "min_free_MiB": 645, "review": {"timing": [97487, 0, 24.226, 4024.0, 768, 117.7], "wall_s": 30.97}},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 3, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.543, 4216.4, 96, 118.5]], "vision_s": 0.545, "min_free_MiB": 643, "review": {"timing": [97487, 0, 23.746, 4105.4, 768, 110.8], "wall_s": 30.806}},
+    {"quant": "UD-IQ3_S", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 4, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 16.055, 4082.0, 96, 105.0]], "vision_s": 0.558, "min_free_MiB": 639, "review": {"timing": [97487, 0, 24.304, 4011.1, 768, 92.0], "wall_s": 32.848}},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 4096, "ubatch": 512, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 18.654, 3513.3, 96, 127.6], [98304, 0, 28.386, 3463.2, 96, 126.6]], "vision_s": 0.568, "min_free_MiB": 2101},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 2, "draft_ubatch": 1024, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.42, 4250.2, 96, 134.6], [98304, 0, 23.385, 4203.7, 96, 127.5]], "vision_s": 0.5, "min_free_MiB": 1079},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 1536, "mtp": 2, "draft_ubatch": 1536, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.589, 4203.9, 96, 135.4], [98304, 0, 23.665, 4153.9, 96, 134.0]], "vision_s": 0.495, "min_free_MiB": 19},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.524, 4221.7, 96, 135.5], [98304, 0, 23.593, 4166.6, 96, 130.7]], "vision_s": 0.476, "min_free_MiB": 1605},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 4096, "ubatch": 2048, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 12.508, 5239.3, 96, 82.8], [98304, 0, 19.113, 5143.3, 96, 71.2]], "vision_s": 0.405, "min_free_MiB": 2337},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 1536, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.694, 4175.9, 96, 131.7], [98304, 0, 23.773, 4135.1, 96, 133.5]], "vision_s": 0.474, "min_free_MiB": 1071},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 4096, "ubatch": 4096, "mtp": 0, "draft_ubatch": null, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 11.774, 5566.3, 96, 83.0], [98304, 0, 17.921, 5485.3, 96, 71.1]], "vision_s": 2.001, "min_free_MiB": 1809},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 4096, "ubatch": 4096, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 11.737, 5583.6, 96, 83.0], [98304, 0, 17.97, 5470.6, 96, 71.3]], "vision_s": 0.482, "min_free_MiB": 677},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 3072, "ubatch": 3072, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 11.931, 5492.9, 96, 82.9], [98304, 0, 18.241, 5389.1, 96, 71.2]], "vision_s": 0.603, "min_free_MiB": 1779},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 768, "projector": "cpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.228, 4606.2, 96, 131.8], [98304, 0, 21.365, 4601.2, 96, 126.8]], "vision_s": 2.122, "min_free_MiB": 1389},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 768, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.196, 4616.4, 96, 130.6], [98304, 0, 21.311, 4612.9, 96, 126.5]], "vision_s": 0.592, "min_free_MiB": 257},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 1024, "projector": "gpu", "kv_key": "q4_0", "status": "error", "cold": [[65536, 0, 13.916, 4709.5, 96, 134.9], [98304, 0, 21.015, 4677.7, 96, 127.2]], "failure": "Remote end closed connection without response", "min_free_MiB": 15},
+    {"quant": "UD-IQ3_XXS", "context": 327680, "batch": 1024, "ubatch": 1024, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 15.585, 4205.0, 96, 138.1], [98304, 0, 23.608, 4164.0, 96, 126.3], [327424, 0, 98.56, 3322.1, 96, 75.5]], "vision_s": 1.215, "min_free_MiB": 517},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.199, 4615.6, 96, 133.8], [98304, 0, 21.337, 4607.2, 96, 126.4]], "vision_s": 0.578, "min_free_MiB": 521},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 640, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.33, 4573.3, 96, 128.7], [98304, 0, 21.562, 4559.1, 96, 126.0]], "vision_s": 0.597, "min_free_MiB": 389},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 1792, "ubatch": 1792, "mtp": 2, "draft_ubatch": 896, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.152, 4630.8, 96, 132.7], [98304, 0, 21.266, 4622.6, 96, 124.4]], "vision_s": 0.56, "min_free_MiB": 405},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 1536, "ubatch": 1536, "mtp": 2, "draft_ubatch": 768, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.526, 4511.5, 96, 135.6], [98304, 0, 21.986, 4471.2, 96, 124.1]], "vision_s": 0.616, "min_free_MiB": 823},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 1792, "ubatch": 1792, "mtp": 2, "draft_ubatch": 896, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 14.108, 4645.3, 96, 132.7], [98304, 0, 21.224, 4631.7, 96, 125.2], [261888, 0, 67.387, 3886.3, 96, 81.5]], "vision_s": 0.554, "min_free_MiB": 379, "full_hd_vision": {"wall_s": 0.937, "answer": "Router", "min_free_MiB": 319}, "review": {"timing": [97487, 0, 21.283, 4580.6, 768, 120.4], "wall_s": 27.91}, "chat_turns": [{"timing": [74815, 0, 16.009, 4673.2, 2, 44.0], "wall_s": 16.71}, {"timing": [21318, 74816, 5.084, 4193.0, 4, 117.4], "wall_s": 5.131}]},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 4096, "ubatch": 4096, "mtp": 0, "draft_ubatch": null, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[65536, 0, 11.76, 5572.8, 96, 82.9], [98304, 0, 17.981, 5467.2, 96, 71.3], [261888, 0, 56.065, 4671.1, 96, 41.4]], "vision_s": 0.444, "min_free_MiB": 675, "full_hd_vision": {"wall_s": 0.837, "answer": "Router", "min_free_MiB": 615}, "review": {"timing": [97487, 0, 17.889, 5449.5, 768, 71.2], "wall_s": 28.941}, "chat_turns": [{"timing": [74815, 0, 13.475, 5552.2, 2, 62.3], "wall_s": 13.989}, {"timing": [21318, 74816, 4.286, 4974.0, 4, 63.2], "wall_s": 4.355}]},
+    {"quant": "UD-IQ3_XXS", "context": 262144, "batch": 2048, "ubatch": 2048, "mtp": 2, "draft_ubatch": 512, "projector": "gpu", "kv_key": "q4_0", "status": "ok", "cold": [[98304, 0, 21.783, 4512.9, 96, 118.5]], "vision_s": 0.588, "min_free_MiB": 521, "full_hd_vision": {"wall_s": 0.891, "answer": "Router", "min_free_MiB": 461}, "review": {"timing": [97487, 0, 21.383, 4559.0, 768, 122.3], "wall_s": 27.969}}
+  ]
+}

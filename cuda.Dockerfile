@@ -41,7 +41,7 @@ RUN --mount=type=cache,id=ezlocalai-storyboard-${EZLOCALAI_PLATFORM},target=/var
 FROM ${CUDA_IMAGE} AS engines-base
 
 ARG EZLOCALAI_LLAMA_CPP_REPO=https://github.com/ggml-org/llama.cpp.git
-ARG EZLOCALAI_LLAMA_CPP_REF=59b716523f1ba73be12a9f0f51eb4c072b7fa523
+ARG EZLOCALAI_LLAMA_CPP_REF=1579b02545274244eb159d204218d8dfab37baf0
 # GGML_NATIVE=OFF: images run on other fleet CPUs. -march=native from the
 # build host (e.g. Alder Lake AVX-VNNI) fails on Haswell or Zen hosts.
 ARG EZLOCALAI_LLAMA_CPP_CMAKE_ARGS="-DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_NATIVE=OFF -DCMAKE_CUDA_ARCHITECTURES=86-real;89-real;120-real -DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,/usr/local/cuda/lib64/stubs"

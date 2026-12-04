@@ -456,10 +456,10 @@ The native executable and CUDA compose configuration preload configured LLMs by 
 `LLAMA_CPP_START_TIMEOUT` defaults to `3600` in CUDA compose and governs engine startup after native acquisition. Hub requests have separate downloader timeouts.
 The default CUDA build targets compute capabilities 8.6, 8.9 and 12.0 and builds llama.cpp in parallel. llama.cpp, stable-diffusion.cpp and ACE-Step are built with `GGML_NATIVE=OFF`, a portable AVX2/FMA/F16C x86-64 baseline, so the image runs on any fleet CPU rather than only on CPUs like the build host. The GB10 image (`docker-compose-gb10.yml`) uses the same Dockerfile with `EZLOCALAI_PLATFORM=gb10`. Override `EZLOCALAI_LLAMA_CPP_CMAKE_ARGS` or `EZLOCALAI_LLAMA_CPP_JOBS` in `.env` for other architectures or job counts.
 
-The default engine revision is the post-v1.1.0 llama.cpp Qwen4 snapshot (`59b716523f1ba73be12a9f0f51eb4c072b7fa523`). It is newer than the Python reference’s xllamacpp engine, `aa94f2086147cd4bfbcff818ce998dffce5fcb39`. The C++ management tool, platform Dockerfiles and Compose builds use the same default; `EZLOCALAI_LLAMA_CPP_REF` remains an explicit override. Remove or update an older explicit `.env` pin to adopt the Qwen4 snapshot. To rebuild that revision in the CUDA image:
+The default engine revision is llama.cpp v1.1.1 (`1579b02545274244eb159d204218d8dfab37baf0`). It is newer than the Python reference’s xllamacpp engine, `aa94f2086147cd4bfbcff818ce998dffce5fcb39`. The C++ management tool, platform Dockerfiles and Compose builds use the same default; `EZLOCALAI_LLAMA_CPP_REF` remains an explicit override. Remove or update an older explicit `.env` pin to adopt v1.1.1. To rebuild that revision in the CUDA image:
 
 ```bash
-EZLOCALAI_LLAMA_CPP_REF=59b716523f1ba73be12a9f0f51eb4c072b7fa523 docker compose -f docker-compose-cuda.yml build
+EZLOCALAI_LLAMA_CPP_REF=1579b02545274244eb159d204218d8dfab37baf0 docker compose -f docker-compose-cuda.yml build
 ```
 
 v1.1.0 adds Inkling 2 Mini support and refactors llama-server's slot scheduler.
@@ -913,7 +913,7 @@ The output is key/value lines showing each model id, a matching top-level GGUF i
 To pin or update a specific upstream ref:
 
 ```bash
-EZLOCALAI_LLAMA_CPP_REF=59b716523f1ba73be12a9f0f51eb4c072b7fa523 ./build/llama_cpp_tool update
+EZLOCALAI_LLAMA_CPP_REF=1579b02545274244eb159d204218d8dfab37baf0 ./build/llama_cpp_tool update
 ./build/llama_cpp_tool build
 ```
 
