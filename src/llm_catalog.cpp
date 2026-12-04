@@ -2,6 +2,7 @@
 #include "ezlocalai/configuration.hpp"
 #include "ezlocalai/omni_model.hpp"
 #include "ezlocalai/inkling_model.hpp"
+#include "ezlocalai/qwen4_model.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -35,7 +36,7 @@ void add_group(LlmCatalog &catalog,const std::string &source,const std::string &
 std::string llm_speculative_backend(const std::string &model,const std::string &setting) {
     const auto name=llm_unicode_lower(model);bool qwen=false;size_t pos=0;
     while((pos=name.find("qwen3.8-27b",pos))!=std::string::npos) {pos+=11;if(pos==name.size() || (pos+1==name.size() && name[pos]=='\n') || std::string("-_./").find(name[pos])!=std::string::npos){qwen=true;break;}}
-    const bool mtp=qwen || name.find("-mtp")!=std::string::npos;
+    const bool mtp=qwen || qwen4_35b_a3b(model) || name.find("-mtp")!=std::string::npos;
     auto backend=llm_unicode_lower(strip_config_value(setting));
     if(backend=="draft-dflash")backend="dflash2";else if(backend=="draft-mtp")backend="mtp";else if(backend=="off")backend="none";
     else if(backend=="draft-dspark")backend="dspark";

@@ -1,6 +1,7 @@
 #include "ezlocalai/model_download.hpp"
 #include "ezlocalai/hub_assets.hpp"
 #include "ezlocalai/inkling_model.hpp"
+#include "ezlocalai/qwen4_model.hpp"
 #include "ezlocalai/configuration.hpp"
 #include "ezlocalai/ezlocalai_c.h"
 #include "ezlocalai/llm_slots.hpp"
@@ -28,6 +29,9 @@ ModelFiles download_gguf_model(std::string name, const std::string &models_dir, 
     if (!io.list_remote) io.list_remote = [](const auto &repo) { return list_hub_files(repo); };
     if (!io.download) io.download = [](const auto &repo, const auto &file, const auto &directory) { download_hub_file(repo, file, directory); };
     if (name.empty()) name = ezl_getenv_default("DEFAULT_MODEL");
+    const bool unsloth_qwen4 = qwen4_35b_a3b(name) &&
+        (name.find('/') == std::string::npos || lower(name).rfind("unsloth/", 0) == 0);
+    if (unsloth_qwen4) name = qwen4_repository;
     const bool inkling = inkling2_mini_model(name);
     if (inkling && name.find('/') == std::string::npos) name = inkling2_mini_repository;
     if (name.find('/') == std::string::npos) name = realtime_audio_model(name)
@@ -42,6 +46,29 @@ ModelFiles download_gguf_model(std::string name, const std::string &models_dir, 
     const auto directory = join(models_dir, model);
     io.mkdir(directory);
     ModelFiles result;
+    if (unsloth_qwen4) {
+        // Each Unsloth quant has two shards. The second is the engram lookup
+        // table. Pass the first to llama.cpp only once both are present.
+        if (quant.empty()) quant = qwen4_quant;
+        if (quant.rfind("UD-", 0) != 0) quant = "UD-" + quant;
+        if (quant.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+            throw std::runtime_error("Invalid Qwen4 quant: " + quant);
+        const auto stem = model + "-" + quant + "-";
+        const auto first = stem + "00001-of-00002.gguf";
+        const auto second = stem + "00002-of-00002.gguf";
+        const bool flat = io.exists(join(directory, first)) && io.exists(join(directory, second));
+        for (const auto &file : {first, second}) {
+            const auto relative = flat ? file : quant + "/" + file;
+            if (!io.exists(join(directory, relative))) io.download(name, relative, directory);
+            if (file == first) result.model = join(directory, relative);
+        }
+        if (!skip_projector) {
+            const std::string projector_file = "mmproj-BF16.gguf";
+            result.projector = join(directory, projector_file);
+            if (!io.exists(result.projector)) io.download(name, projector_file, directory);
+        }
+        return result;
+    }
     if (realtime_audio_model(name)) {
         // Resolve Liquid's model-qualified projector (encoders plus codec).
         // Known unsupported global Qwen quants fall back to full precision.

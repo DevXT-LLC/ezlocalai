@@ -1,0 +1,20 @@
+{
+  "date": "2026-12-03",
+  "upstream": "59b716523f1ba73be12a9f0f51eb4c072b7fa523",
+  "upstream_qwen4_pr": 33626,
+  "managed_patches": 9,
+  "rebased_patches": [
+    "checkpoint-coverage",
+    "cache-retention",
+    "cuda-q4-kv-fusion"
+  ],
+  "model": "unsloth/Qwen4-35B-A3B-GGUF",
+  "model_revision": "742bc191ff171a5678cc369d5d82436612426e23",
+  "quant": "UD-Q4_K_XL",
+  "files_sha256": {
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+    "mmproj-BF16.gguf": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+  },
+  "rollback": "ezlocalai-rollback:qwen36-pre-qwen4-20261203"
+}

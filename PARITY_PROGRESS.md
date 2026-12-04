@@ -2,6 +2,16 @@
 
 The goal remains behavior parity with ezlocalai within the scope below, with all first-party executable code implemented in C++. It is **not complete**.
 
+## Qwen4-35B-A3B and llama.cpp master (2026-12-03)
+
+Pinned the upstream Qwen4 snapshot `59b716523`. All nine managed patches pass
+installation, idempotence, partial-install recovery and removal checks. Three
+patches needed updated context. Added split GGUF acquisition, embedded MTP,
+engram placement, vision and model-card sampling defaults. The 5090 rollback
+tag is `ezlocalai-rollback:qwen36-pre-qwen4-20261203`. See
+`tests/fixtures/qwen4_5090_20261203_validation.json` for the pinned assets.
+Other hardware profiles have no physical Qwen4 validation.
+
 ## Qwen TTS Delivery Defaults on llama.cpp v1.1.0 (2026-11-27)
 
 Initialized Qwen TTS input through libmtmd's defaults so the speaking speed

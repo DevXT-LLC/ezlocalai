@@ -426,6 +426,28 @@ void real_engine_smoke(const fs::path &engine, const fs::path &model) {
     expect(connected != 0, "real engine no longer listens after backend destruction");
     std::cout << "Verified pinned real CPU engine acquisition, startup, repeated/streamed generation and unload/reload; generated text: " << generated << '\n';
 }
+void qwen4_acquisition() {
+    const std::string dir = "models/Qwen4-35B-A3B";
+    const std::string stem = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-";
+    const auto first = stem + "00001-of-00002.gguf";
+    const auto second = stem + "00002-of-00002.gguf";
+    std::set<std::string> cached{dir + "/" + first};
+    std::vector<std::string> downloaded;
+    ezlocalai::ModelDownloadHooks hooks;
+    hooks.mkdir = [](const auto &) {};
+    hooks.exists = [&](const auto &path) { return cached.count(path) != 0; };
+    hooks.download = [&](const auto &repo, const auto &file, const auto &directory) {
+        expect(repo == "unsloth/Qwen4-35B-A3B-GGUF" && directory == dir, "Qwen4 asset location");
+        downloaded.push_back(file);
+        cached.insert(dir + "/" + file);
+    };
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto result = ezlocalai::download_gguf_model("unsloth/Qwen4-35B-A3B", "models", "Q4_K_XL", false, hooks);
+        expect(result.model == dir + "/" + first && result.projector == dir + "/mmproj-BF16.gguf", "Qwen4 shard selection");
+    }
+    expect(downloaded == std::vector<std::string>{second, "mmproj-BF16.gguf"}, "Qwen4 resumes and reuses a complete split");
+}
+
 void inkling_acquisition() {
     const std::string repository = "unsloth/Inkling-2-Mini-GGUF";
     const std::string directory = "models/Inkling-2-Mini";
@@ -472,6 +494,7 @@ int main(int argc, char **argv) {
         acquisition_cases(self.string(), policy.parent_path());
         dflash_cache_cases();
         inkling_acquisition();
+        qwen4_acquisition();
         text_acquisition_cases(self.string(), policy.parent_path());
         std::cout << "Verified " << policies << " reference model-download cases, " << traces << " Hub HTTP traces, offline reuse and managed acquisition/placement/warmup\n";
         return 0;

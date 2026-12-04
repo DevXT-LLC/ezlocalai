@@ -456,10 +456,10 @@ The native executable and CUDA compose configuration preload configured LLMs by 
 `LLAMA_CPP_START_TIMEOUT` defaults to `3600` in CUDA compose and governs engine startup after native acquisition. Hub requests have separate downloader timeouts.
 The default CUDA build targets compute capabilities 8.6, 8.9 and 12.0 and builds llama.cpp in parallel. llama.cpp, stable-diffusion.cpp and ACE-Step are built with `GGML_NATIVE=OFF`, a portable AVX2/FMA/F16C x86-64 baseline, so the image runs on any fleet CPU rather than only on CPUs like the build host. The GB10 image (`docker-compose-gb10.yml`) uses the same Dockerfile with `EZLOCALAI_PLATFORM=gb10`. Override `EZLOCALAI_LLAMA_CPP_CMAKE_ARGS` or `EZLOCALAI_LLAMA_CPP_JOBS` in `.env` for other architectures or job counts.
 
-The default engine revision is llama.cpp release v1.1.0 (`171527522610996f5f0acf12334e185156ca8f44`). It is newer than the Python reference’s xllamacpp engine, `aa94f2086147cd4bfbcff818ce998dffce5fcb39`. The C++ management tool, platform Dockerfiles and Compose builds use the same default; `EZLOCALAI_LLAMA_CPP_REF` remains an explicit override. Remove or update an older explicit `.env` pin to adopt v1.1.0. To rebuild that revision in the CUDA image:
+The default engine revision is the post-v1.1.0 llama.cpp Qwen4 snapshot (`59b716523f1ba73be12a9f0f51eb4c072b7fa523`). It is newer than the Python reference’s xllamacpp engine, `aa94f2086147cd4bfbcff818ce998dffce5fcb39`. The C++ management tool, platform Dockerfiles and Compose builds use the same default; `EZLOCALAI_LLAMA_CPP_REF` remains an explicit override. Remove or update an older explicit `.env` pin to adopt the Qwen4 snapshot. To rebuild that revision in the CUDA image:
 
 ```bash
-EZLOCALAI_LLAMA_CPP_REF=171527522610996f5f0acf12334e185156ca8f44 docker compose -f docker-compose-cuda.yml build
+EZLOCALAI_LLAMA_CPP_REF=59b716523f1ba73be12a9f0f51eb4c072b7fa523 docker compose -f docker-compose-cuda.yml build
 ```
 
 v1.1.0 adds Inkling 2 Mini support and refactors llama-server's slot scheduler.
@@ -863,6 +863,20 @@ or `--spec-draft-n-max`. For a smaller draft KV cache, pass
 `-ctkd q4_0 -ctvd q4_0` in the same setting.
 [llama.cpp v1.1.0 release](https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.0)
 
+### Qwen4-35B-A3B
+
+Set `DEFAULT_MODEL=unsloth/Qwen4-35B-A3B-GGUF` and `QUANT_TYPE=UD-Q4_K_XL`.
+ezlocalai loads the first shard, acquires the matching engram shard and BF16
+vision projector, and memory-maps the engram on the CPU. Automatic speculative
+decoding uses the embedded MTP head with a two-token draft. The default context
+is 262,144 tokens and can be increased with `LLM_MAX_TOKENS` as memory permits.
+
+Requests default to high reasoning effort with thinking history preserved,
+temperature 1.0, top-p 0.95 and top-k 20. With `reasoning_effort="off"` or
+`chat_template_kwargs.enable_thinking=false`, temperature defaults to 0.7,
+top-p to 0.8 and presence penalty to 1.5. Explicit sampling settings win.
+[Unsloth Qwen4 guide](https://unsloth.ai/docs/models/qwen4)
+
 ### Managed llama.cpp Checkout
 
 ezlocalai can manage a local llama.cpp checkout without vendoring it into git:
@@ -899,7 +913,7 @@ The output is key/value lines showing each model id, a matching top-level GGUF i
 To pin or update a specific upstream ref:
 
 ```bash
-EZLOCALAI_LLAMA_CPP_REF=171527522610996f5f0acf12334e185156ca8f44 ./build/llama_cpp_tool update
+EZLOCALAI_LLAMA_CPP_REF=59b716523f1ba73be12a9f0f51eb4c072b7fa523 ./build/llama_cpp_tool update
 ./build/llama_cpp_tool build
 ```
 

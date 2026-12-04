@@ -38,7 +38,7 @@ ENV ROCM_PATH=/opt/rocm HIP_PATH=/opt/rocm HIP_PLATFORM=amd \
     PATH=/opt/rocm/bin:$PATH
 
 ARG EZLOCALAI_LLAMA_CPP_REPO=https://github.com/ggml-org/llama.cpp.git
-ARG EZLOCALAI_LLAMA_CPP_REF=171527522610996f5f0acf12334e185156ca8f44
+ARG EZLOCALAI_LLAMA_CPP_REF=59b716523f1ba73be12a9f0f51eb4c072b7fa523
 # GGML_NATIVE=OFF: images run on other fleet CPUs. -march=native from the
 # build host (e.g. Alder Lake AVX-VNNI) fails on Haswell or Zen hosts.
 ARG EZLOCALAI_LLAMA_CPP_CMAKE_ARGS="-DGGML_HIP=ON -DGGML_CUDA=OFF -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS -DGGML_NATIVE=OFF"
@@ -183,7 +183,7 @@ RUN git init /opt/acestep.cpp && \
 ENV ACE_STEP_BIN=/opt/acestep.cpp/build/ace-server
 
 FROM engines-base AS llama-engine
-COPY cmake/BuildLlamaEngine.cmake cmake/ApplyLlamaPatches.cmake patches/llama-conversation-cache.patch patches/llama-cache-restore-atomic.patch patches/llama-cache-storage.patch patches/llama-mtp-resume.patch patches/llama-mtp-resume-v090.patch patches/llama-checkpoint-coverage.patch patches/llama-checkpoint-entry-window.patch patches/llama-cache-retention.patch patches/llama-cuda-q4-kv-fusion.patch patches/llama-cuda-q4-kv-fusion-v090.patch patches/llama-prefix-anchor.patch patches/llama-conversation-cache-v100.patch patches/llama-cache-storage-v100.patch patches/llama-mtp-resume-v100.patch patches/llama-cache-retention-v100.patch patches/llama-cuda-q4-kv-fusion-v100.patch patches/llama-prefix-anchor-v100.patch patches/llama-conversation-cache-v110.patch patches/llama-cache-restore-atomic-v110.patch patches/llama-cache-storage-v110.patch patches/llama-mtp-resume-v110.patch patches/llama-checkpoint-coverage-v110.patch patches/llama-cache-retention-v110.patch patches/llama-cuda-q4-kv-fusion-v110.patch patches/llama-prefix-anchor-v110.patch /tmp/
+COPY cmake/BuildLlamaEngine.cmake cmake/ApplyLlamaPatches.cmake patches/llama-conversation-cache.patch patches/llama-cache-restore-atomic.patch patches/llama-cache-storage.patch patches/llama-mtp-resume.patch patches/llama-mtp-resume-v090.patch patches/llama-checkpoint-coverage.patch patches/llama-checkpoint-entry-window.patch patches/llama-cache-retention.patch patches/llama-cuda-q4-kv-fusion.patch patches/llama-cuda-q4-kv-fusion-v090.patch patches/llama-prefix-anchor.patch patches/llama-conversation-cache-v100.patch patches/llama-cache-storage-v100.patch patches/llama-mtp-resume-v100.patch patches/llama-cache-retention-v100.patch patches/llama-cuda-q4-kv-fusion-v100.patch patches/llama-prefix-anchor-v100.patch patches/llama-conversation-cache-v110.patch patches/llama-cache-restore-atomic-v110.patch patches/llama-cache-storage-v110.patch patches/llama-mtp-resume-v110.patch patches/llama-checkpoint-coverage-v110.patch patches/llama-cache-retention-v110.patch patches/llama-cuda-q4-kv-fusion-v110.patch patches/llama-prefix-anchor-v110.patch patches/llama-cache-retention-qwen4.patch patches/llama-checkpoint-coverage-qwen4.patch patches/llama-cuda-q4-kv-fusion-qwen4.patch /tmp/
 RUN cmake -P /tmp/BuildLlamaEngine.cmake
 
 FROM engines-base AS native-compiled
