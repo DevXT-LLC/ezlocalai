@@ -16,5 +16,94 @@
     "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
     "mmproj-BF16.gguf": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
   },
-  "rollback": "ezlocalai-rollback:qwen36-pre-qwen4-20261203"
+  "rollback": "ezlocalai-rollback:qwen36-pre-qwen4-20261203",
+  "cuda_canary_image": "sha256:8c3bd26f91bd82dceeebdc6c7034941c2cfa4cc53ea9b2153e5ceda1f0a46599",
+  "cuda_package_tests_passed": 78,
+  "managed_engine_contract": "passed",
+  "developer_tests_passed": [
+    "configuration_reference",
+    "model_download_reference",
+    "llm_catalog_reference",
+    "llm_request_reference",
+    "compose_profiles"
+  ],
+  "router": {
+    "label": "DevXT5090",
+    "version": "63c9b20",
+    "models": [
+      "unsloth/Qwen4-35B-A3B-GGUF"
+    ],
+    "model_context": {
+      "unsloth/Qwen4-35B-A3B-GGUF": 262144
+    },
+    "model_quant": {
+      "unsloth/Qwen4-35B-A3B-GGUF": "Q4_K_XL"
+    },
+    "cap_slots": {
+      "text": {
+        "capacity": 1,
+        "in_flight": 0,
+        "queued": 0,
+        "available": 1
+      },
+      "vision": {
+        "capacity": 1,
+        "in_flight": 0,
+        "queued": 0,
+        "available": 1
+      }
+    }
+  },
+  "physical_checks": {
+    "worker": "DevXT5090",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF",
+    "text": "READY",
+    "vision": "Router",
+    "tool": {
+      "name": "get_weather",
+      "arguments": "{\"city\":\"Boston\"}"
+    }
+  },
+  "engine_settings": {
+    "batch": 4096,
+    "ubatch": 512,
+    "draft_max": 2,
+    "kv": "q4_0",
+    "draft_kv": "q4_0",
+    "engram": "CPU, mmap, lazy on"
+  },
+  "benchmarks": [
+    {
+      "worker": "DevXT5090",
+      "requested_prompt_n": 65536,
+      "wall_seconds": 9.314142246963456,
+      "cache_n": 0,
+      "prompt_n": 65536,
+      "prompt_ms": 8441.145,
+      "prompt_per_token_ms": 0.12880165100097657,
+      "prompt_per_second": 7763.875635355156,
+      "predicted_n": 96,
+      "predicted_ms": 601.515,
+      "predicted_per_token_ms": 6.331736842105263,
+      "predicted_per_second": 157.9345485981231,
+      "draft_n": 76,
+      "draft_n_accepted": 56
+    },
+    {
+      "worker": "DevXT5090",
+      "requested_prompt_n": 98304,
+      "wall_seconds": 13.999250838998705,
+      "cache_n": 0,
+      "prompt_n": 98304,
+      "prompt_ms": 13003.253,
+      "prompt_per_token_ms": 0.13227592976888022,
+      "prompt_per_second": 7559.954420636129,
+      "predicted_n": 96,
+      "predicted_ms": 647.545,
+      "predicted_per_token_ms": 6.816263157894737,
+      "predicted_per_second": 146.70795079878621,
+      "draft_n": 78,
+      "draft_n_accepted": 56
+    }
+  ]
 }
