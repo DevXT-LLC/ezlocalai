@@ -270,6 +270,12 @@ public:
                 return false;
             }
             SSL_CTX_set_min_proto_version(ssl_ctx_, TLS1_2_VERSION);
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+            (void)SSL_CTX_set1_groups_list(
+                ssl_ctx_,
+                "?*X25519MLKEM768:?SecP256r1MLKEM768:*X25519:prime256v1:secp384r1"
+            );
+#endif
             SSL_CTX_set_verify(ssl_ctx_, SSL_VERIFY_PEER, nullptr);
             SSL_CTX_set_default_verify_paths(ssl_ctx_);
             const char *cert_file = getenv("SSL_CERT_FILE");

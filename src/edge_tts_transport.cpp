@@ -51,6 +51,9 @@ struct Connection {
     }
     void tls(const std::string &host) {
         context = SSL_CTX_new(TLS_client_method()); if (!context) network_error("Edge TLS context failed");
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+        (void)SSL_CTX_set1_groups_list(context, "?*X25519MLKEM768:?SecP256r1MLKEM768:*X25519:prime256v1:secp384r1");
+#endif
         SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr); SSL_CTX_set_default_verify_paths(context);
         ssl = SSL_new(context); if (!ssl) network_error("Edge TLS connection failed");
         SSL_set_tlsext_host_name(ssl, host.c_str()); SSL_set1_host(ssl, host.c_str()); SSL_set_fd(ssl, fd);
