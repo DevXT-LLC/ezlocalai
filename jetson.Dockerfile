@@ -6,7 +6,7 @@
 FROM nvcr.io/nvidia/l4t-jetpack:r36.4.0@sha256:34ccf0f3b63c6da9eee45f2e79de9bf7fdf3beda9abfd72bbf285ae9d40bb673 AS jetson-base
 
 ARG EZLOCALAI_LLAMA_CPP_REPO=https://github.com/ggml-org/llama.cpp.git
-ARG EZLOCALAI_LLAMA_CPP_REF=59b716523f1ba73be12a9f0f51eb4c072b7fa523
+ARG EZLOCALAI_LLAMA_CPP_REF=1579b02545274244eb159d204218d8dfab37baf0
 # Keep CPU code portable when building under ARM emulation.
 # Every Orin module (AGX, NX, Nano) uses Cortex-A78AE cores (Armv8.2-A with
 # dot product and FP16). Name them explicitly: GGML_NATIVE under QEMU would

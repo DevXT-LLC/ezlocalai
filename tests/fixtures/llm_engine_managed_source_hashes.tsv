@@ -1,4 +1,4 @@
-# llama.cpp 59b716523f1ba73be12a9f0f51eb4c072b7fa523 (managed patches)
+# llama.cpp 1579b02545274244eb159d204218d8dfab37baf0 (managed patches)
 common/common.h	7a6c99f3b1e4929bbd1329968a216b91065c969652e4ce6b89075fa36ef73e18
 common/arg.cpp	288c28c729fb2ebe0c103778a32affa3ad39863af7b030cfb34d1b3c94841773
 common/speculative.cpp	b23c59f6eb948677622da365836c74a9b848fed088859b1a08f5bc2b474733a7
