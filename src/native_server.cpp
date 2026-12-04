@@ -1,5 +1,6 @@
 #include "ezlocalai/omni_model.hpp"
 #include "ezlocalai/inkling_model.hpp"
+#include "ezlocalai/qwen4_model.hpp"
 #include "ezlocalai/realtime.hpp"
 #include "ezlocalai/cuda_mps.hpp"
 #include "ezlocalai/voice_conversion.hpp"
@@ -8599,6 +8600,7 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
         fields.erase(std::remove_if(fields.begin(), fields.end(), [&](const auto &item) { return item.first == key; }), fields.end());
     };
     const bool qwen = llm_qwen38_model(model);
+    const bool qwen4 = qwen4_35b_a3b(model);
     const bool inkling = inkling2_mini_model(model);
     static const std::map<std::string, std::string> profiles = {
         {"unsloth/Qwen3-VL-4B-Instruct-GGUF", R"({"top_p":0.8,"top_k":20,"temperature":0.7,"repetition_penalty":1.0,"presence_penalty":1.5})"},
@@ -8613,6 +8615,7 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
         "unsloth/Qwen3.6-35B-A3B-GGUF", "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", "unsloth/Qwen3.5-9B-MTP-GGUF", "unsloth/Qwen3.5-4B-MTP-GGUF"};
     std::string profile;
     if (realtime_audio_model(model)) profile = R"({"temperature":0.0,"top_p":1.0,"top_k":0,"min_p":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})";
+    else if (qwen4) profile = R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"reasoning_effort":"high","preserve_thinking":true}})";
     else if (inkling) profile = R"({"temperature":1.0,"top_p":1.0,"top_k":0,"min_p":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"reasoning_effort":"high"}})";
     else if (qwen) profile = R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"medium"}})";
     else if (llm_minicpm5_model(model)) profile = R"({"temperature":1.0,"top_p":0.95,"min_p":0.0,"chat_template_kwargs":{"enable_thinking":false}})";
@@ -8637,12 +8640,13 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
             ordered_json_upsert(&options, {"reasoning_effort", effort});
         }
     }
-    if (qwen) {
+    if (qwen || qwen4) {
         const auto reasoning = json_object_field(request_fields, "reasoning", "null");
         if (!reasoning.empty() && reasoning.front() == '{') {
             const auto effort_value = json_object_field(reasoning, "effort", "null");
             auto enabled = json_object_field(reasoning, "enabled", "null");
-            const bool no_effort = !llm_output_falsey(effort_value) && to_lower(python_str_from_json_value(effort_value)) == "none";
+            const auto level = to_lower(python_str_from_json_value(effort_value));
+            const bool no_effort = level == "none" || (qwen4 && level == "off");
             if (no_effort) enabled = "false";
             else if (effort_value != "null" && enabled == "null") enabled = "true";
             if (enabled != "null") {
@@ -8655,9 +8659,20 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
             }
             if (effort_value != "null" && !no_effort) ordered_json_upsert(&options, {"reasoning_effort", effort_value});
         }
-        if (json_object_field(json_object_from_ordered_entries(options), "enable_thinking", "null") == "false") {
+        if (qwen && json_object_field(json_object_from_ordered_entries(options), "enable_thinking", "null") == "false") {
             for (const auto &item : json_object_ordered_entries(R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0})")) ordered_json_upsert(&defaults, item);
             erase(options, "reasoning_effort");
+        }
+    }
+    if (qwen4) {
+        const auto effective = json_object_from_ordered_entries(options);
+        const auto level = json_object_field(effective, "reasoning_effort", "null");
+        if (level == R"("off")" || level == R"("none")" || json_object_field(effective, "enable_thinking", "true") == "false") {
+            ordered_json_upsert(&options, {"enable_thinking", "false"});
+            ordered_json_upsert(&options, {"reasoning_effort", R"("off")"});
+            ordered_json_upsert(&defaults, {"temperature", "0.7"});
+            ordered_json_upsert(&defaults, {"top_p", "0.8"});
+            ordered_json_upsert(&defaults, {"presence_penalty", "1.5"});
         }
     }
     const auto has_explicit = [&](const std::string &key) {
@@ -10066,10 +10081,15 @@ LlmCatalog captured_llm_catalog(const std::string &default_model) {
     const bool default_context = std::getenv("LLM_MAX_TOKENS") == nullptr
         || (compose_default && settings.contexts == compose_default);
     const bool default_quant = std::getenv("QUANT_TYPE") == nullptr;
+    const char *compose_quant = std::getenv("EZLOCALAI_COMPOSE_DEFAULT_QUANT_TYPE");
     // Preserve the existing explicit llama-server context extension. Added
     // instances inherit the originating CSV entry, not their appended index.
     for (auto &entry : catalog.configs) {
         const auto source = catalog.source(entry.first);
+        if (qwen4_35b_a3b(source)) {
+            if (default_context) entry.second.context = 262144;
+            if (default_quant || (compose_quant && settings.quants == compose_quant)) entry.second.quant = qwen4_quant;
+        }
         if (inkling2_mini_model(source)) {
             if (default_context) entry.second.context = inkling2_mini_context;
             if (default_quant) entry.second.quant = inkling2_mini_quant;
@@ -10628,6 +10648,11 @@ bool LlamaCppInferenceBackend::load_server_once_locked(Server *server, std::stri
         if (!server->embedding_mode && realtime_audio_model(llm_catalog_.source(server->model_id))) {
             if (!extra_has_any({"--reasoning"})) args.insert(args.end(), {"--reasoning", "off"});
             if (!extra_has_any({"--temp", "--temperature"})) args.insert(args.end(), {"--temp", "0"});
+        }
+        if (!server->embedding_mode && qwen4_35b_a3b(llm_catalog_.source(server->model_id))) {
+            if (!extra_has_any({"--load-mode", "-lm"})) args.insert(args.end(), {"--load-mode", "mmap"});
+            if (!extra_has_any({"--lazy-mode", "-lzm"})) args.insert(args.end(), {"--lazy-mode", "on"});
+            if (!extra_has_any({"--override-tensor", "-ot"})) args.insert(args.end(), {"-ot", "per_layer_token_embd=CPU"});
         }
         std::string kv_cache_type;
         if (!server->embedding_mode) {

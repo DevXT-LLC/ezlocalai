@@ -155,6 +155,16 @@ void managed(const fs::path &root){
         }
         run.reaped();
     };
+    check_context("qwen4-compose", "unsloth/Qwen4-35B-A3B-GGUF", "65536", "65536", nullptr, "262144");
+    const std::string qwen4 = "unsloth/Qwen4-35B-A3B";
+    const auto thinking = nlohmann::json::parse(ezlocalai::llm_model_request_settings("{}", qwen4));
+    expect(thinking["temperature"] == 1.0 && thinking["top_p"] == 0.95 &&
+           thinking["chat_template_kwargs"]["reasoning_effort"] == "high" &&
+           thinking["chat_template_kwargs"]["preserve_thinking"] == true, "Qwen4 thinking defaults");
+    const auto off = nlohmann::json::parse(ezlocalai::llm_model_request_settings(
+        R"({"reasoning_effort":"off","temperature":0.3})", qwen4));
+    expect(off["top_p"] == 0.8 && off["temperature"] == 0.3 && off["presence_penalty"] == 1.5 &&
+           off["chat_template_kwargs"]["enable_thinking"] == false, "Qwen4 non-thinking overrides");
     check_context("inkling-compose", "unsloth/Inkling-2-Mini-GGUF", "65536", "65536", nullptr, "262144");
     check_context("inkling-small-profile", "unsloth/Inkling-2-Mini-GGUF", "8192", "8192", nullptr, "262144");
     check_context("inkling-set-same-as-compose", "unsloth/Inkling-2-Mini-GGUF", "65536", "explicit:65536", nullptr, "65536");

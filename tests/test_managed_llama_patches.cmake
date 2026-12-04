@@ -8,11 +8,12 @@ string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef nonce)
 set(root "${TEST_ROOT}/managed-patch-test-${nonce}")
 set(copy "${root}/source")
 set(out "${root}/metadata")
-set(pin 171527522610996f5f0acf12334e185156ca8f44)
+set(pin 59b716523f1ba73be12a9f0f51eb4c072b7fa523)
+set(v110 171527522610996f5f0acf12334e185156ca8f44)
 set(v100 b1b770d90d94cad9e9ea5b993bdbc383a522fb28)
 set(stack llama-conversation-cache-v110 llama-cache-restore-atomic-v110 llama-cache-storage-v110
-    llama-mtp-resume-v110 llama-checkpoint-coverage-v110 llama-checkpoint-entry-window
-    llama-cache-retention-v110 llama-cuda-q4-kv-fusion-v110 llama-prefix-anchor-v110)
+    llama-mtp-resume-v110 llama-checkpoint-coverage-qwen4 llama-checkpoint-entry-window
+    llama-cache-retention-qwen4 llama-cuda-q4-kv-fusion-qwen4 llama-prefix-anchor-v110)
 get_filename_component(native_root "${PATCH_DIR}/.." ABSOLUTE)
 foreach(platform cpu cuda rocm jetson)
     file(READ "${native_root}/${platform}.Dockerfile" dockerfile)
@@ -41,7 +42,7 @@ execute_process(COMMAND git clone --shared --no-checkout --quiet "${SOURCE_DIR}"
 # Shallow release checkouts do not propagate unreferenced old-pin objects when
 # cloned; fetch them explicitly from the local source, never from the network.
 execute_process(COMMAND git -C "${copy}" fetch --quiet --update-shallow "${SOURCE_DIR}"
-    "${pin}" "${v100}"
+    "${pin}" "${v110}" "${v100}"
     620d2225cc436ab0b001e3200e590e3b286ef9ab
     8642541b255bfb5dc39cd351a178be09013a55d6
     cd959bae99ff4bed22bef2604f45241c09bbb8c8 COMMAND_ERROR_IS_FATAL ANY)
@@ -135,16 +136,18 @@ foreach(count 1 5 6 8)
     endforeach()
 endforeach()
 
-# Previous pins must be removable before the updater checks out v1.1.0.
+# Previous pins must be removable before the updater checks out the Qwen4 snapshot.
 foreach(old_pin 620d2225cc436ab0b001e3200e590e3b286ef9ab
                 8642541b255bfb5dc39cd351a178be09013a55d6
-                cd959bae99ff4bed22bef2604f45241c09bbb8c8 "${v100}")
+                cd959bae99ff4bed22bef2604f45241c09bbb8c8 "${v100}" "${v110}")
     execute_process(COMMAND git -C "${copy}" checkout --quiet --detach
         ${old_pin} COMMAND_ERROR_IS_FATAL ANY)
     foreach(name llama-conversation-cache llama-cache-restore-atomic llama-cache-storage
             llama-mtp-resume llama-checkpoint-coverage llama-checkpoint-entry-window
             llama-cache-retention llama-cuda-q4-kv-fusion)
-        if(old_pin STREQUAL v100 AND
+        if(old_pin STREQUAL v110 AND NOT name STREQUAL "llama-checkpoint-entry-window")
+            string(APPEND name "-v110")
+        elseif(old_pin STREQUAL v100 AND
                 name MATCHES "^llama-(conversation-cache|cache-storage|mtp-resume|cache-retention|cuda-q4-kv-fusion)$")
             string(APPEND name "-v100")
         elseif(old_pin STREQUAL "cd959bae99ff4bed22bef2604f45241c09bbb8c8" AND
@@ -156,7 +159,9 @@ foreach(old_pin 620d2225cc436ab0b001e3200e590e3b286ef9ab
     endforeach()
     if(NOT old_pin STREQUAL "620d2225cc436ab0b001e3200e590e3b286ef9ab")
         set(anchor llama-prefix-anchor)
-        if(old_pin STREQUAL v100)
+        if(old_pin STREQUAL v110)
+            string(APPEND anchor "-v110")
+        elseif(old_pin STREQUAL v100)
             string(APPEND anchor "-v100")
         endif()
         execute_process(COMMAND git -C "${copy}" apply "${PATCH_DIR}/${anchor}.patch"

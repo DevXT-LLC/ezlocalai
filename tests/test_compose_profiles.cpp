@@ -52,6 +52,12 @@ int main(int argc, char **argv) {
                 if (actual.at("EZLOCALAI_COMPOSE_DEFAULT_LLM_MAX_TOKENS") != context_marker)
                     throw std::runtime_error("Compose must distinguish a profile context default from a user override");
                 ++comparisons;
+                const auto quant_override = scenario.at("input").value("QUANT_TYPE", std::string());
+                const auto quant_default = profile.at("name") == "cuda" || profile.at("name") == "gb10" ? "Q3_K_XL" : "Q4_K_XL";
+                const auto quant_marker = quant_override.empty() ? quant_default : std::string("explicit:") + quant_default;
+                if (actual.at("EZLOCALAI_COMPOSE_DEFAULT_QUANT_TYPE") != quant_marker)
+                    throw std::runtime_error("Compose must distinguish a profile quant from a user override");
+                ++comparisons;
                 for (const auto &[key, expected] : scenario.at("expected").items()) {
                     auto wanted = expected;
                     if (profile.contains("default_corrections") && profile.at("default_corrections").contains(key) &&

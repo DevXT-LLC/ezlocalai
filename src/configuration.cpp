@@ -1,6 +1,7 @@
 #include "ezlocalai/configuration.hpp"
 #include "ezlocalai/ezlocalai_c.h"
 #include "ezlocalai/inkling_model.hpp"
+#include "ezlocalai/qwen4_model.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -181,7 +182,7 @@ std::vector<std::string> local_capabilities() {
             const auto end = model_raw.find(',', start);
             auto name = strip_config_value(model_raw.substr(start, end == std::string::npos ? end : end - start));
             if (const auto at = name.rfind('@'); at != std::string::npos) name.resize(at);
-            if (inkling2_mini_model(name)) { vision = true; break; }
+            if (inkling2_mini_model(name) || qwen4_35b_a3b(name)) { vision = true; break; }
             if (end == std::string::npos) break;
             start = end + 1;
         }
