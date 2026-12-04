@@ -5447,6 +5447,12 @@ HttpResponse http_worker_request(
             close(fd);
             return worker_transport_error_response("Failed to create TLS context");
         }
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+        (void)SSL_CTX_set1_groups_list(
+            ssl_ctx,
+            "?*X25519MLKEM768:?SecP256r1MLKEM768:*X25519:prime256v1:secp384r1"
+        );
+#endif
         SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr);
         SSL_CTX_set_default_verify_paths(ssl_ctx);
         const char *cert_file = getenv("SSL_CERT_FILE");
@@ -6071,6 +6077,12 @@ HttpResponse http_worker_stream_request(
             state->close_all();
             return worker_transport_error_response("Failed to create TLS context");
         }
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+        (void)SSL_CTX_set1_groups_list(
+            state->ssl_ctx,
+            "?*X25519MLKEM768:?SecP256r1MLKEM768:*X25519:prime256v1:secp384r1"
+        );
+#endif
         SSL_CTX_set_verify(state->ssl_ctx, SSL_VERIFY_PEER, nullptr);
         SSL_CTX_set_default_verify_paths(state->ssl_ctx);
         const char *cert_file = getenv("SSL_CERT_FILE");

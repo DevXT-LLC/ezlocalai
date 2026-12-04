@@ -2,12 +2,20 @@
 #include "ezlocalai/process.hpp"
 #include "ezlocalai/http_url.hpp"
 #include <nlohmann/json.hpp>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 namespace ezlocalai {
 namespace {
 namespace fs=std::filesystem;
+bool allow_insecure_tls(){
+    const char *value=std::getenv("EZLOCALAI_GTTS_INSECURE");
+    if(!value||!*value)return false;
+    std::string normalized(value);
+    for(auto &c:normalized)if(c>='A'&&c<='Z')c+=32;
+    return normalized=="1"||normalized=="true"||normalized=="yes";
+}
 struct Workspace {
     fs::path path;
     Workspace(){auto pattern=(fs::temp_directory_path()/"ezlocalai-gtts-XXXXXX").string();if(!mkdtemp(pattern.data()))throw std::system_error(errno,std::generic_category(),"gTTS temporary directory");path=pattern;}
@@ -26,7 +34,8 @@ GttsResponse post(const GttsRequest &request){
     Workspace work;write(work.file("request"),request.body);
     auto url=request.url;auto request_headers=request.headers;bool send_body=true;write(work.file("cookies"),"");
     for(size_t hop=0;;++hop){
-        std::vector<std::string> args={"curl","--disable","--silent","--show-error","--http1.1","--insecure","--proto","=http,https","--compressed","--cookie",work.file("cookies"),"--cookie-jar",work.file("cookies"),"--header","Accept:","--header","Accept-Encoding: identity","--header","Expect:","--dump-header",work.file("headers"),"--output",work.file("response")};
+        std::vector<std::string> args={"curl","--disable","--silent","--show-error","--http1.1","--proto","=http,https","--compressed","--cookie",work.file("cookies"),"--cookie-jar",work.file("cookies"),"--header","Accept:","--header","Accept-Encoding: identity","--header","Expect:","--dump-header",work.file("headers"),"--output",work.file("response")};
+        if(allow_insecure_tls())args.push_back("--insecure");
         if(send_body){args.push_back("--data-binary");args.push_back("@"+work.file("request"));}
         for(const auto &[key,value]:request_headers){args.push_back("--header");args.push_back(key+": "+value);}
         args.push_back("--url");args.push_back(url);
