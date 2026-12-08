@@ -510,17 +510,24 @@ without invalidating cached engine builds.
 
 ## Prebuilt images from the LAN registry (cutover)
 
-The registry host publishes the native images separately from the Python
-`devxt/ezlocalai-*` images. Published images are `:latest` only:
+The LAN registry (`192.168.1.214:5000`, stable LAN VIP hosted on `xt-app1` by
+`Josh-XT/ContainerRegistry`) publishes the native images separately from the
+Python `devxt/ezlocalai-*` images. Published images are `:latest` only:
 
 | Host | Image | Compose file | Variable |
 | --- | --- | --- | --- |
-| x86_64 NVIDIA (RTX 3090/4090/5090; sm_86/89/120) | `192.168.1.243:5000/devxt/ezlocalai-native-cuda:latest` | `docker-compose-cuda.yml` | `EZLOCALAI_CUDA_IMAGE` |
-| GB10 (aarch64, sm_121) | `192.168.1.243:5000/devxt/ezlocalai-native-gb10:latest` | `docker-compose-gb10.yml` | `EZLOCALAI_GB10_IMAGE` |
+| x86_64 NVIDIA (RTX 3090/4090/5090; sm_86/89/120) | `192.168.1.214:5000/devxt/ezlocalai-native-cuda:latest` | `docker-compose-cuda.yml` | `EZLOCALAI_CUDA_IMAGE` |
+| GB10 (aarch64, sm_121) | `192.168.1.214:5000/devxt/ezlocalai-native-gb10:latest` | `docker-compose-gb10.yml` | `EZLOCALAI_GB10_IMAGE` |
+
+Production fleet Compose definitions live in `DevXT-LLC/containers/ezlocalai/`
+(active GPU workers on `xt-build`, `xt-3090`, `xt-4090`, `xt-gb10`, and
+`xt-dev`), registering with `DevXT-LLC/WorkerRouter` on `xt-app1`
+(`192.168.1.214:8092` / `api.ezlocal.ai`, Compose in
+`DevXT-LLC/containers/workerrouter/`).
 
 Before you start, the host needs:
 
-- the Docker daemon to trust `192.168.1.243:5000` as an insecure registry;
+- the Docker daemon to trust `192.168.1.214:5000` as an insecure registry;
 - NVIDIA Container Toolkit;
 - a driver that supports the image's CUDA runtime: 570 or newer for the
   CUDA 12.8 x86 image, and a CUDA 13 driver for GB10.
@@ -550,8 +557,8 @@ export EZLOCALAI_MODELS_DIR=/path/to/python-ezlocalai/models
 export EZLOCALAI_OUTPUTS_DIR=/path/to/python-ezlocalai/outputs
 export EZLOCALAI_VOICES_DIR=/path/to/python-ezlocalai/voices
 export EZLOCALAI_WHISPERCPP_DIR=/path/to/python-ezlocalai/whispercpp
-export EZLOCALAI_CUDA_IMAGE=192.168.1.243:5000/devxt/ezlocalai-native-cuda:latest
-# GB10: export EZLOCALAI_GB10_IMAGE=192.168.1.243:5000/devxt/ezlocalai-native-gb10:latest
+export EZLOCALAI_CUDA_IMAGE=192.168.1.214:5000/devxt/ezlocalai-native-cuda:latest
+# GB10: export EZLOCALAI_GB10_IMAGE=192.168.1.214:5000/devxt/ezlocalai-native-gb10:latest
 
 (cd /path/to/python-ezlocalai && docker compose -f docker-compose-cuda.yml down)   # GB10: docker-compose-gb10.yml
 docker compose --env-file "$EZLOCALAI_ENV_FILE" -f docker-compose-cuda.yml pull ezlocalai

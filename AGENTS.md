@@ -105,11 +105,20 @@ Build rules:
     directories with the `EZLOCALAI_*_DIR` overrides.
   - Both workers use container name `ezlocalai`, so `docker compose down` the
     Python one first.
-- The LAN registry is `192.168.1.243:5000`. Images go to
+- The LAN registry is the stable LAN VIP `192.168.1.214:5000` (hosted on
+  `xt-app1` by `Josh-XT/ContainerRegistry`). Images go to
   `devxt/ezlocalai-<platform>:latest` (e.g. `devxt/ezlocalai-cuda:latest`,
-  `devxt/ezlocalai-gb10:latest`). Build on devxt5090, push to the LAN
-  registry, and workers pull from there. The C++ image replaces the Python
-  worker — do not maintain both.
+  `devxt/ezlocalai-gb10:latest`). Build on `xt-build` (`DevXT5090`), push to
+  the LAN registry, and workers pull from there. The C++ image replaces the
+  Python worker — do not maintain both.
+- Fleet placement & Compose: pull-only production Compose definitions live in
+  `DevXT-LLC/containers/ezlocalai/` (and `DevXT-LLC/containers/workerrouter/`
+  for the router). `DevXT-LLC/WorkerRouter` runs on `xt-app1`
+  (`192.168.1.28:8092`, stable LAN VIP `192.168.1.214:8092`, public
+  `api.ezlocal.ai`); active GPU workers run on `xt-build` (`DevXT5090`
+  `:8091`), `xt-3090` (`DevXT3090V` / `voice.ezlocal.ai`), `xt-4090`
+  (`DevXT4090`), `xt-gb10` (`DevXTgx10`), and `xt-dev` (`DevXT3090J` /
+  `j.ezlocal.ai`).
 - Verify a deployment against the router, not just `/health`. Check the
   router's `/v1/router/workers` record (version, models, `cap_slots`,
   `model_context`, `extra`, gpus), then send a routed chat pinned with
