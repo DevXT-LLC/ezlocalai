@@ -253,6 +253,24 @@ void duplicate_outer_fields() {
     expect(events == std::vector<std::string>{"load", "transcribe:\"eA==\":null"},
         "present null audio format transcribes after model load");
 }
+void assistant_tool_calls_without_content() {
+    ezlocalai::LlmInputOperations operations;
+    operations.local_uri = "http://local";
+    operations.load = [] { return ezlocalai::LlmInputModel{"source", false, "[]"}; };
+    const std::string request =
+        R"({"messages":[{"role":"user","content":"call tool"},{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}]})";
+    const auto prepared = ezlocalai::llm_prepare_text_image_input(request, true, operations);
+    expect(prepared == R"({"messages":[{"role":"user","content":"call tool"},{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}],"local_uri":"http://local","model":"source"})",
+        "assistant message with tool_calls and omitted content key is tolerated: " + prepared);
+
+    bool threw_missing_content = false;
+    try {
+        (void)ezlocalai::llm_prepare_text_image_input(R"({"messages":[{"role":"user"}]})", true, operations);
+    } catch (const ezlocalai::LlmResponseError &error) {
+        threw_missing_content = (error.category == "KeyError" && error.message == "'content'");
+    }
+    expect(threw_missing_content, "non-tool-call message without content still throws KeyError");
+}
 }
 int main(int argc, char **argv) {
     try { expect(argc == 3, "usage: test_llm_input REFERENCE_ROOT|--fixtures FIXTURE_FILE");
@@ -260,6 +278,6 @@ int main(int argc, char **argv) {
         // explicit mode skips source hash checks; every captured expectation,
         // case-count guard and managed regression still runs.
         const auto reference = std::string(argv[1]) == "--fixtures" ? std::optional<fs::path>{} : fs::path(argv[1]);
-        const auto count = policy(reference, argv[2]); duplicate_outer_fields(); char path[] = "/tmp/ezlocalai-input-XXXXXX"; const auto root = mkdtemp(path); expect(root, "temporary directory"); managed(root); images(fs::path(root) / "remote"); description(fs::path(root) / "description"); prepared_fallback(fs::path(root) / "fallback"); fs::remove_all(root); std::cout << count << " recorded input cases and managed preparation/load/error/image/description/fallback checks passed\n"; return 0; }
+        const auto count = policy(reference, argv[2]); duplicate_outer_fields(); assistant_tool_calls_without_content(); char path[] = "/tmp/ezlocalai-input-XXXXXX"; const auto root = mkdtemp(path); expect(root, "temporary directory"); managed(root); images(fs::path(root) / "remote"); description(fs::path(root) / "description"); prepared_fallback(fs::path(root) / "fallback"); fs::remove_all(root); std::cout << count << " recorded input cases and managed preparation/load/error/image/description/fallback checks passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

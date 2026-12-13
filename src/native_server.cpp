@@ -8633,7 +8633,11 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
         for (const auto &item : json_object_ordered_entries(user_options)) ordered_json_upsert(&options, item);
     const auto effort = json_object_field(request_fields, "reasoning_effort", "null");
     erase(data, "reasoning_effort");
-    if (effort != "null" && (qwen || !json_object_field(json_object_from_ordered_entries(options), "reasoning_effort", "").empty())) {
+    const auto options_json = json_object_from_ordered_entries(options);
+    const bool forbids_effort = realtime_audio_model(model) || llm_minicpm5_model(model);
+    const bool thinking_disabled = json_object_field(options_json, "enable_thinking", "null") == "false";
+    const bool has_option_effort = !json_object_field(options_json, "reasoning_effort", "").empty();
+    if (effort != "null" && (qwen || has_option_effort || (!forbids_effort && !thinking_disabled))) {
         if (qwen && !llm_output_falsey(effort) && to_lower(python_str_from_json_value(effort)) == "none") {
             ordered_json_upsert(&options, {"enable_thinking", "false"});
         } else {
@@ -8679,11 +8683,16 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
         const auto found = request_fields.find(key);
         return found != request_fields.end() && found->second != "null";
     };
+    bool wrote_options = false;
     for (const auto &item : defaults) {
         // Respect explicit caller-supplied sampling overrides across all models.
         if (item.first != "chat_template_kwargs" && (has_explicit(item.first) ||
                 (item.first == "repetition_penalty" && has_explicit("repeat_penalty")))) continue;
+        if (item.first == "chat_template_kwargs") wrote_options = true;
         ordered_json_upsert(&data, {item.first, item.first == "chat_template_kwargs" ? json_object_from_ordered_entries(options) : item.second});
+    }
+    if (!wrote_options && !options.empty()) {
+        ordered_json_upsert(&data, {"chat_template_kwargs", json_object_from_ordered_entries(options)});
     }
     return json_object_from_ordered_entries(data);
 }
@@ -8716,10 +8725,27 @@ std::string llm_engine_request(const std::string &body, bool chat_mode, const st
     }
     if (chat_mode) {
         const auto options = json_object_field(request_fields, "chat_template_kwargs", "");
-        if (!options.empty()) fields.push_back({"chat_template_kwargs", options});
+        if (!options.empty() && options != "null") fields.push_back({"chat_template_kwargs", options});
         for (const auto *key : {"tools", "tool_choice", "parallel_tool_calls"}) {
             const auto value = json_object_field(request_fields, key, "");
-            if (!value.empty()) fields.push_back({key, value});
+            if (!value.empty() && value != "null") fields.push_back({key, value});
+        }
+        const auto budget_tokens = json_object_field(request_fields, "reasoning_budget_tokens", "");
+        if (!budget_tokens.empty() && budget_tokens != "null") {
+            fields.push_back({"reasoning_budget_tokens", budget_tokens});
+        } else {
+            const auto budget = json_object_field(request_fields, "reasoning_budget", "");
+            if (!budget.empty() && budget != "null") fields.push_back({"reasoning_budget_tokens", budget});
+        }
+        for (const auto *key : {"reasoning_budget_message", "reasoning_format"}) {
+            const auto value = json_object_field(request_fields, key, "");
+            if (!value.empty() && value != "null") fields.push_back({key, value});
+        }
+        const auto effort = json_object_field(request_fields, "reasoning_effort", "");
+        const bool thinking_disabled = !options.empty() && options.front() == '{'
+            && json_object_field(options, "enable_thinking", "null") == "false";
+        if (!effort.empty() && effort != "null" && !thinking_disabled) {
+            fields.push_back({"reasoning_effort", effort});
         }
         bool has_system = false;
         if (input.front() != '[') {
@@ -8875,6 +8901,18 @@ std::string input_at(const std::string &object, const std::string &key) {
     if (type == "list") throw LlmResponseError{"TypeError", "list indices must be integers or slices, not str"};
     if (type == "str") throw LlmResponseError{"TypeError", "string indices must be integers, not 'str'"};
     throw LlmResponseError{"TypeError", "'" + type + "' object is not subscriptable"};
+}
+bool input_assistant_tool_call_message(const std::string &message) {
+    if (llm_output_type(message) != "dict") return false;
+    const auto role = json_object_field(message, "role", "");
+    if (llm_output_type(role) != "str" || parse_json_string_at(role, 0) != "assistant") return false;
+    const auto tool_calls = json_object_field(message, "tool_calls", "");
+    return !tool_calls.empty() && tool_calls != "null";
+}
+std::string input_message_content(const std::string &message) {
+    if (input_assistant_tool_call_message(message) && json_object_field(message, "content", "").empty())
+        return "\"\"";
+    return input_at(message, "content");
 }
 std::string input_last(const std::string &messages) {
     const auto type = llm_output_type(messages);
@@ -9178,7 +9216,7 @@ std::string llm_prepare_text_image_input(const std::string &body, bool chat, con
         if (type == "list") messages = json_array_from_values(items);
         // The legacy branch is unreachable after JSON lists were flattened,
         // but its condition still indexes the last content when images is empty.
-        if (images.empty()) (void)input_at(input_last(messages), "content");
+        if (images.empty()) (void)input_message_content(input_last(messages));
         assign("messages", messages);
     }
     const auto model = operations.load();
@@ -9199,8 +9237,8 @@ std::string llm_prepare_text_image_input(const std::string &body, bool chat, con
     }
     std::string user_message;
     if (!chat) user_message = required("prompt");
-    else if (!items.empty()) user_message = input_at(items.back(), "content");
-    else user_message = input_at(input_last(required("messages")), "content");
+    else if (!items.empty()) user_message = input_message_content(items.back());
+    else user_message = input_message_content(input_last(required("messages")));
     if (model.vision && !images.empty()) {
         auto processed = llm_prepare_images(images, operations);
         if (chat && !processed.empty()) {
@@ -9348,9 +9386,24 @@ void LlmChatStreamNormalizer::chunk(const std::string &json, std::vector<std::st
     if (choices_present) {
         const bool has_tool_calls = value.find("\"tool_calls\"") != std::string::npos && llm_stream_has_tool_calls(value);
         const bool has_output = has_tool_calls || llm_stream_has_assistant_text(value);
+        const bool has_finish_reason = !llm_stream_finish_reason(value).empty();
+        const auto choices_value = (!value.empty() && value.front() == '{') ? json_object_field(value, "choices", "") : std::string{};
+        const bool empty_choices = !choices_value.empty() && choices_value.front() == '[' && json_array_elements(choices_value).empty();
         if (has_output) ++assistant_chunks_;
-        if ((!has_output || has_tool_calls) && !llm_stream_finish_reason(value).empty()) pending_final_ = stream_json_dumps(value);
-        else output->push_back(stream_json_dumps(value));
+        if (has_tool_calls && has_finish_reason) {
+            pending_final_.clear();
+            emitted_final_ = true;
+            output->push_back(stream_json_dumps(value));
+        } else if (!has_output && has_finish_reason) {
+            pending_final_ = stream_json_dumps(value);
+        } else {
+            if (empty_choices && !pending_final_.empty() && assistant_chunks_ > 0) {
+                output->push_back(std::move(pending_final_));
+                pending_final_.clear();
+                emitted_final_ = true;
+            }
+            output->push_back(stream_json_dumps(value));
+        }
         return;
     }
     const auto delta = llm_stream_delta(value);
@@ -9396,6 +9449,7 @@ std::vector<std::string> LlmChatStreamNormalizer::finish() {
         return {stream_json_dumps("{\"error\":{\"message\":\"" + json_escape(message) + "\",\"type\":\"empty_stream\"}}")};
     }
     if (!pending_final_.empty()) return {pending_final_};
+    if (emitted_final_) return {};
     return {wrap("{}", "\"stop\"")};
 }
 

@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iostream>
 #include <openssl/sha.h>
+#include <optional>
 #include <regex>
 #include <sstream>
 #include <unistd.h>
@@ -29,13 +30,13 @@ std::vector<std::string> split(const std::string &value) {
 std::string unhex(const std::string &value) {
     std::string out; for (size_t i = 0; i < value.size(); i += 2) out += static_cast<char>(std::stoi(value.substr(i, 2), nullptr, 16)); return out;
 }
-size_t policies(const fs::path &reference, const fs::path &fixture) {
+size_t policies(const std::optional<fs::path> &reference, const fs::path &fixture) {
     std::istringstream input(read(fixture)); size_t count = 0;
     for (std::string line; std::getline(input, line);) {
         if (line.empty()) continue;
         if (line.front() == '#') {
             const auto at = line.find(" sha256=");
-            if (at != std::string::npos) expect(hash(read(reference / line.substr(2, at - 2))) == line.substr(at + 8), "LLM stream reference changed");
+            if (reference && at != std::string::npos) expect(hash(read(*reference / line.substr(2, at - 2))) == line.substr(at + 8), "LLM stream reference changed");
             continue;
         }
         auto c = split(line); ++count;
@@ -61,7 +62,7 @@ size_t policies(const fs::path &reference, const fs::path &fixture) {
     expect(count == 4720, "all stream reference cases"); return count;
 }
 
-void api_cases(const fs::path &reference, const fs::path &fixture, const fs::path &directory, int upstream_status) {
+void api_cases(const std::optional<fs::path> &reference, const fs::path &fixture, const fs::path &directory, int upstream_status) {
     fs::create_directories(directory);
     for (const auto &setting : ezlocalai::environment_defaults) unsetenv(setting.first.data());
     for (const auto *key : {"LLAMA_CPP_SERVER_URL", "LLAMA_CPP_MODEL_PATHS", "LLAMA_CPP_CONTEXT", "LLAMA_CPP_EXTRA_ARGS", "LLM_FIXTURE_INFERENCE_RESULT", "LLM_FIXTURE_INFERENCE_STATUS"}) unsetenv(key);
@@ -86,7 +87,7 @@ void api_cases(const fs::path &reference, const fs::path &fixture, const fs::pat
             if (line.front() == '#') {
                 if (line.rfind("# binding", 0) == 0) { expect(line.find(ezlocalai::xllamacpp_reference_revision) != std::string::npos, "callback binding revision changed"); continue; }
                 const auto at = line.find(" sha256=");
-                if (at != std::string::npos) expect(hash(read(reference / line.substr(2, at - 2))) == line.substr(at + 8), "stream API reference changed");
+                if (reference && at != std::string::npos) expect(hash(read(*reference / line.substr(2, at - 2))) == line.substr(at + 8), "stream API reference changed");
                 continue;
             }
             auto c = split(line); expect(c.size() == 5, "stream API fixture fields"); for (auto &field : c) field = unhex(field); ++count;
@@ -116,14 +117,86 @@ void api_cases(const fs::path &reference, const fs::path &fixture, const fs::pat
     expect(count_launches == 1, "stream callbacks retain resident engine without retry");
     unsetenv("LLM_FIXTURE_INFERENCE_FILE");
 }
+
+void trailing_usage_ordering_cases() {
+    // 1. Multi-chunk tool_calls followed by finish_reason="tool_calls" and trailing choices:[] usage/timings frame.
+    {
+        ezlocalai::LlmChatStreamNormalizer stream("org/model", "llama", "v1.1.1", 1700000000, 1700000000);
+        std::vector<std::string> emitted;
+        const auto push = [&](const std::vector<std::string> &items) {
+            emitted.insert(emitted.end(), items.begin(), items.end());
+        };
+        push(stream.callback(R"({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":""}}]},"finish_reason":null}]})"));
+        push(stream.callback(R"({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a\"}"}}]},"finish_reason":null}]})"));
+        push(stream.callback(R"({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})"));
+        push(stream.callback(R"({"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120},"timings":{"predicted_n":20}})"));
+        push(stream.finish());
+        expect(emitted.size() == 4, "multi-chunk tool_calls emits 4 frames in order, got " + std::to_string(emitted.size()));
+        expect(emitted[0].find("\"read_file\"") != std::string::npos, "frame 0 is tool_call header");
+        expect(emitted[1].find("arguments") != std::string::npos, "frame 1 is tool_call arguments");
+        expect(emitted[2].find("\"finish_reason\": \"tool_calls\"") != std::string::npos, "frame 2 is finish_reason tool_calls before usage");
+        expect(emitted[3].find("\"choices\": []") != std::string::npos && emitted[3].find("\"usage\"") != std::string::npos,
+               "frame 3 is trailing choices:[] usage/timings chunk");
+    }
+    // 2. Single-chunk tool_calls + finish_reason="tool_calls" followed by trailing choices:[] usage/timings frame.
+    {
+        ezlocalai::LlmChatStreamNormalizer stream("org/model", "llama", "v1.1.1", 1700000000, 1700000000);
+        std::vector<std::string> emitted;
+        const auto push = [&](const std::vector<std::string> &items) {
+            emitted.insert(emitted.end(), items.begin(), items.end());
+        };
+        push(stream.callback(R"({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_2","type":"function","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]})"));
+        push(stream.callback(R"({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5},"timings":{"predicted_n":5}})"));
+        push(stream.finish());
+        expect(emitted.size() == 2, "single-chunk tool_calls emits 2 frames without synthetic stop, got " + std::to_string(emitted.size()));
+        expect(emitted[0].find("\"ping\"") != std::string::npos && emitted[0].find("\"finish_reason\": \"tool_calls\"") != std::string::npos,
+               "frame 0 carries tool_calls and finish_reason tool_calls");
+        expect(emitted[1].find("\"choices\": []") != std::string::npos && emitted[1].find("\"usage\"") != std::string::npos,
+               "frame 1 is trailing choices:[] usage chunk");
+    }
+    // 3. Normal assistant text stream with finish_reason="stop" followed by trailing choices:[] usage/timings frame.
+    {
+        ezlocalai::LlmChatStreamNormalizer stream("org/model", "llama", "v1.1.1", 1700000000, 1700000000);
+        std::vector<std::string> emitted;
+        const auto push = [&](const std::vector<std::string> &items) {
+            emitted.insert(emitted.end(), items.begin(), items.end());
+        };
+        push(stream.callback(R"({"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]})"));
+        push(stream.callback(R"({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})"));
+        push(stream.callback(R"({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":1},"timings":{"predicted_n":1}})"));
+        push(stream.finish());
+        expect(emitted.size() == 3, "text stream with trailing usage emits 3 frames without duplicate stop, got " + std::to_string(emitted.size()));
+        expect(emitted[0].find("\"hello\"") != std::string::npos, "frame 0 is content");
+        expect(emitted[1].find("\"finish_reason\": \"stop\"") != std::string::npos, "frame 1 is finish_reason stop before usage");
+        expect(emitted[2].find("\"choices\": []") != std::string::npos && emitted[2].find("\"usage\"") != std::string::npos,
+               "frame 2 is trailing choices:[] usage chunk");
+    }
+    // 4. Empty stream with finish_reason="stop" and trailing choices:[] usage still reports empty_stream error.
+    {
+        ezlocalai::LlmChatStreamNormalizer stream("org/model", "llama", "v1.1.1", 1700000000, 1700000000);
+        std::vector<std::string> emitted;
+        const auto push = [&](const std::vector<std::string> &items) {
+            emitted.insert(emitted.end(), items.begin(), items.end());
+        };
+        push(stream.callback(R"({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})"));
+        push(stream.callback(R"({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":0}})"));
+        push(stream.finish());
+        expect(emitted.size() == 2, "empty stream with trailing usage emits usage + empty_stream error");
+        expect(emitted[0].find("\"choices\": []") != std::string::npos, "frame 0 is usage chunk");
+        expect(emitted[1].find("\"empty_stream\"") != std::string::npos && emitted[1].find("finish_reason=stop") != std::string::npos,
+               "frame 1 is empty_stream diagnostic preserving finish_reason=stop");
+    }
+}
 }
 int main(int argc, char **argv) {
     const auto directory = fs::temp_directory_path() / ("ezlocalai-stream-" + std::to_string(getpid()));
     try {
-        expect(argc == 3, "reference and fixture paths");
-        const auto count = policies(argv[1], argv[2]);
-        for (int status : {200, 500}) api_cases(argv[1], fs::path(argv[2]).parent_path() / "llm_stream_api_cases.tsv", directory / std::to_string(status), status);
+        expect(argc == 3, "reference (or --fixtures) and fixture paths");
+        const auto reference = std::string(argv[1]) == "--fixtures" ? std::optional<fs::path>{} : fs::path(argv[1]);
+        const auto count = policies(reference, argv[2]);
+        trailing_usage_ordering_cases();
+        for (int status : {200, 500}) api_cases(reference, fs::path(argv[2]).parent_path() / "llm_stream_api_cases.tsv", directory / std::to_string(status), status);
         fs::remove_all(directory);
-        std::cout << count << " source stream helper/generator cases and 96 managed API cases passed\n"; return 0;
+        std::cout << count << " source stream helper/generator cases, 4 trailing-usage ordering cases, and 96 managed API cases passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << "\nArtifacts: " << directory << '\n'; return 1; }
 }
