@@ -11,6 +11,7 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <openssl/sha.h>
+#include <optional>
 #include <sstream>
 #include <unistd.h>
 namespace fs=std::filesystem;
@@ -20,10 +21,10 @@ std::string read(const fs::path &path){std::ifstream in(path);return {std::istre
 std::string hash(const std::string &value){unsigned char digest[32];SHA256(reinterpret_cast<const unsigned char *>(value.data()),value.size(),digest);std::ostringstream out;for(auto c:digest)out<<std::hex<<std::setw(2)<<std::setfill('0')<<unsigned(c);return out.str();}
 std::vector<std::string> split(const std::string &value){std::vector<std::string> out;for(size_t at=0;;){const auto end=value.find('\t',at);out.push_back(value.substr(at,end==std::string::npos?end:end-at));if(end==std::string::npos)return out;at=end+1;}}
 std::string unhex(const std::string &value){std::string out;for(size_t i=0;i<value.size();i+=2)out+=static_cast<char>(std::stoi(value.substr(i,2),nullptr,16));return out;}
-size_t policy(const fs::path &reference,const fs::path &fixture){
+size_t policy(const std::optional<fs::path> &reference,const fs::path &fixture){
     std::istringstream in(read(fixture));size_t count=0;
     for(std::string line;std::getline(in,line);){if(line.empty())continue;
-        if(line.front()=='#'){if(line.rfind("# binding",0)==0){expect(line.find(ezlocalai::xllamacpp_reference_revision)!=std::string::npos,"binding revision changed");continue;}const auto at=line.find(" sha256=");if(at!=std::string::npos)expect(hash(read(reference/line.substr(2,at-2)))==line.substr(at+8),"request reference changed: "+line);continue;}
+        if(line.front()=='#'){if(line.rfind("# binding",0)==0){expect(line.find(ezlocalai::xllamacpp_reference_revision)!=std::string::npos,"binding revision changed");continue;}const auto at=line.find(" sha256=");if(reference&&at!=std::string::npos)expect(hash(read(*reference/line.substr(2,at-2)))==line.substr(at+8),"request reference changed: "+line);continue;}
         auto c=split(line);for(size_t i=1;i<c.size();++i)c[i]=unhex(c[i]);++count;
         if(c[0]=="K")expect(ezlocalai::llm_qwen38_model(c[1])==(c[2]=="true")&&ezlocalai::llm_minicpm5_model(c[1])==(c[3]=="true"),"model recognition "+std::to_string(count)+": "+c[1]);
         else if(c[0]=="S"){
@@ -72,7 +73,7 @@ size_t policy(const fs::path &reference,const fs::path &fixture){
                 }
                 if (c[1] == "chat") {
                     for (const auto *key : {"tools", "tool_choice", "parallel_tool_calls"}) {
-                        if (request.contains(key)) {
+                        if (request.contains(key) && !request.at(key).is_null()) {
                             expected[key] = request.at(key);
                             changed = true;
                         }
@@ -180,6 +181,102 @@ void managed(const fs::path &root){
     }run.reaped();
     environment();Fixture invalid(root,"invalid");setenv("LLM_MAX_OUTPUT_TOKENS","bad",1);
     {ezlocalai::LlamaCppInferenceBackend backend("ordinary");const auto result=backend.text_result(R"({"prompt":"hi"})","",false);expect(!result.from_engine&&result.body.find("invalid literal for int()")!=std::string::npos&&!fs::exists(invalid.path("launch")),"invalid output limit fails before process launch");}
+
+    // Reasoning parameter forwarding, null stripping, reasoning_effort preservation, and tool-call assistant messages.
+    {
+        const auto direct_budget = nlohmann::json::parse(ezlocalai::llm_engine_request(
+            R"({"messages":[{"role":"user","content":"hi"}],"reasoning_budget_tokens":2048,"reasoning_budget":512,"reasoning_budget_message":"\n</think>\n","reasoning_format":"deepseek"})",
+            true, "8192", ""));
+        expect(direct_budget.at("reasoning_budget_tokens") == 2048, "direct reasoning_budget_tokens forwarded and takes precedence");
+        expect(!direct_budget.contains("reasoning_budget"), "raw reasoning_budget not duplicated");
+        expect(direct_budget.at("reasoning_budget_message") == "\n</think>\n", "reasoning_budget_message forwarded");
+        expect(direct_budget.at("reasoning_format") == "deepseek", "reasoning_format forwarded");
+
+        const auto mapped_budget = nlohmann::json::parse(ezlocalai::llm_engine_request(
+            R"({"messages":[{"role":"user","content":"hi"}],"reasoning_budget":1024})",
+            true, "8192", ""));
+        expect(mapped_budget.at("reasoning_budget_tokens") == 1024, "reasoning_budget maps to reasoning_budget_tokens");
+        expect(!mapped_budget.contains("reasoning_budget"), "mapped reasoning_budget key not emitted");
+
+        const auto null_budget_fallback = nlohmann::json::parse(ezlocalai::llm_engine_request(
+            R"({"messages":[{"role":"user","content":"hi"}],"reasoning_budget_tokens":null,"reasoning_budget":768})",
+            true, "8192", ""));
+        expect(null_budget_fallback.at("reasoning_budget_tokens") == 768, "null reasoning_budget_tokens falls back to reasoning_budget");
+
+        const auto stripped_nulls = nlohmann::json::parse(ezlocalai::llm_engine_request(
+            R"({"messages":[{"role":"user","content":"hi"}],"chat_template_kwargs":null,"tools":null,"tool_choice":null,"parallel_tool_calls":null,"reasoning_budget_tokens":null,"reasoning_budget":null,"reasoning_budget_message":null,"reasoning_format":null,"reasoning_effort":null})",
+            true, "8192", ""));
+        for (const auto *key : {"chat_template_kwargs", "tools", "tool_choice", "parallel_tool_calls",
+                                "reasoning_budget_tokens", "reasoning_budget", "reasoning_budget_message",
+                                "reasoning_format", "reasoning_effort"}) {
+            expect(!stripped_nulls.contains(key), std::string("explicit JSON null stripped for ") + key);
+        }
+
+        const auto coder_effort = nlohmann::json::parse(ezlocalai::llm_model_request_settings(
+            R"({"reasoning_effort":"low"})", "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"));
+        expect(coder_effort.contains("chat_template_kwargs") &&
+               coder_effort["chat_template_kwargs"]["reasoning_effort"] == "low" &&
+               !coder_effort.contains("reasoning_effort"),
+               "Qwen3-Coder preserves top-level reasoning_effort in chat_template_kwargs");
+
+        const auto coder_disabled = nlohmann::json::parse(ezlocalai::llm_model_request_settings(
+            R"({"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"low"})",
+            "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"));
+        expect(coder_disabled["chat_template_kwargs"]["enable_thinking"] == false &&
+               !coder_disabled["chat_template_kwargs"].contains("reasoning_effort"),
+               "explicit enable_thinking=false suppresses top-level reasoning_effort");
+
+        const auto qwen35_thinking = nlohmann::json::parse(ezlocalai::llm_model_request_settings(
+            R"({"chat_template_kwargs":{"enable_thinking":true},"reasoning_effort":"medium"})",
+            "unsloth/Qwen3.5-35B-A3B-GGUF"));
+        expect(qwen35_thinking["chat_template_kwargs"]["enable_thinking"] == true &&
+               qwen35_thinking["chat_template_kwargs"]["reasoning_effort"] == "medium",
+               "Qwen3.5 preserves top-level reasoning_effort when enable_thinking=true");
+
+        const auto qwen35_default = nlohmann::json::parse(ezlocalai::llm_model_request_settings(
+            R"({"reasoning_effort":"medium"})", "unsloth/Qwen3.5-35B-A3B-GGUF"));
+        expect(qwen35_default["chat_template_kwargs"]["enable_thinking"] == false &&
+               !qwen35_default["chat_template_kwargs"].contains("reasoning_effort"),
+               "Qwen3.5 default enable_thinking=false does not inject reasoning_effort");
+
+        const auto minicpm_effort = nlohmann::json::parse(ezlocalai::llm_model_request_settings(
+            R"({"chat_template_kwargs":{"enable_thinking":true},"reasoning_effort":"high"})",
+            "openbmb/MiniCPM5-2B-GGUF"));
+        expect(!minicpm_effort["chat_template_kwargs"].contains("reasoning_effort"),
+               "MiniCPM5 forbids top-level reasoning_effort injection");
+
+        const auto ordinary_effort = nlohmann::json::parse(ezlocalai::llm_engine_request(
+            ezlocalai::llm_model_request_settings(R"({"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"})", "ordinary"),
+            true, "8192", ""));
+        expect(ordinary_effort.at("reasoning_effort") == "low", "ordinary model forwards top-level reasoning_effort");
+
+        const auto ordinary_disabled = nlohmann::json::parse(ezlocalai::llm_engine_request(
+            ezlocalai::llm_model_request_settings(R"({"messages":[{"role":"user","content":"hi"}],"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"low"})", "ordinary"),
+            true, "8192", ""));
+        expect(!ordinary_disabled.contains("reasoning_effort"), "ordinary model skips reasoning_effort when enable_thinking=false");
+    }
+    environment();
+    Fixture tools_run(root, "tools-and-reasoning");
+    setenv("DEFAULT_MODEL", "ordinary", 1);
+    {
+        ezl_env_config config{}; ezl_load_config(&config); config.request_timeout_ms = 5000;
+        ezlocalai::NativeServer server(config, std::make_unique<ezlocalai::LlamaCppInferenceBackend>(config.default_model));
+        const auto response = server.handle_request("POST", "/v1/chat/completions", "",
+            R"({"messages":[{"role":"user","content":"check weather"},{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"NYC\"}"}}]}],"tools":null,"tool_choice":null,"chat_template_kwargs":null,"reasoning_budget":1024,"reasoning_budget_message":"stop thinking","reasoning_format":"deepseek","reasoning_effort":"medium","disable_fallback":true})");
+        expect(response.status == 200, "managed assistant tool_calls without content and reasoning params succeeded: " + response.body);
+        const auto sent = nlohmann::json::parse(tools_run.last_payload());
+        expect(!sent.contains("tools") && !sent.contains("tool_choice") && !sent.contains("chat_template_kwargs"),
+               "managed payload strips explicit null tool/template fields");
+        expect(sent.at("reasoning_budget_tokens") == 1024 &&
+               sent.at("reasoning_budget_message") == "stop thinking" &&
+               sent.at("reasoning_format") == "deepseek" &&
+               sent.at("reasoning_effort") == "medium",
+               "managed payload forwards reasoning params");
+        expect(sent.at("messages").size() == 2 && !sent.at("messages")[1].contains("content") &&
+               sent.at("messages")[1].contains("tool_calls"),
+               "managed payload preserves assistant tool_calls message without content key");
+    }
+    tools_run.reaped();
 }
 }
-int main(int argc,char **argv){try{size_t count=0;if(argc==2&&std::string(argv[1])=="--managed"){/* managed-only package check */}else{expect(argc==3,"reference and fixture arguments (or --managed)");count=policy(argv[1],argv[2]);}char path[]="/tmp/ezlocalai-request-XXXXXX";const auto directory=mkdtemp(path);expect(directory,"temporary directory");managed(directory);fs::remove_all(directory);std::cout<<count<<" source request/settings/binding cases and managed payload/default checks passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char **argv){try{size_t count=0;if(argc==2&&std::string(argv[1])=="--managed"){/* managed-only package check */}else{expect(argc==3,"reference (or --fixtures) and fixture arguments (or --managed)");const auto reference=std::string(argv[1])=="--fixtures"?std::optional<fs::path>{}:fs::path(argv[1]);count=policy(reference,argv[2]);}char path[]="/tmp/ezlocalai-request-XXXXXX";const auto directory=mkdtemp(path);expect(directory,"temporary directory");managed(directory);fs::remove_all(directory);std::cout<<count<<" source request/settings/binding cases and managed payload/default checks passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

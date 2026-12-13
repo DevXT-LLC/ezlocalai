@@ -31,7 +31,7 @@ private:
     std::string model_, backend_, version_, id_;
     int64_t created_;
     size_t raw_chunks_ = 0, assistant_chunks_ = 0;
-    bool finished_ = false;
+    bool finished_ = false, emitted_final_ = false;
     std::string pending_final_;
     std::map<std::string, std::string> diagnostics_;
     std::optional<LlmResponseError> failure_;
