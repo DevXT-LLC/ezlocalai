@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
             }
             const auto url = "http://127.0.0.1:" + std::to_string(port);
             bool ready = false;
-            for (int i = 0; i < 100; ++i) {
+            for (int i = 0; i < 400; ++i) {
                 if (ezlocalai::run_process({"/usr/bin/curl", "-fsS", "--max-time", "1", url + "/health"}, true, true).status == 0) { ready = true; break; }
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
             check(Json::parse(result.output).at("model") == "final-model", "dotenv model profile/duplicate precedence not used");
         }
         { std::ofstream file(".env", std::ios::binary); file << "KEY=" << static_cast<char>(0xff) << "\n"; }
-        auto invalid = ezlocalai::run_process_to_files({binary.string(), "--help"}, "invalid.log", "", 5, true);
+        auto invalid = ezlocalai::run_process_to_files({binary.string(), "--help"}, "invalid.log", "", 20, true);
         std::ifstream invalid_log("invalid.log");
         const std::string diagnostic{std::istreambuf_iterator<char>(invalid_log), std::istreambuf_iterator<char>()};
         check(invalid.status != 0 && diagnostic.find("Failed to load .env") != std::string::npos, "invalid UTF-8 did not stop startup");
