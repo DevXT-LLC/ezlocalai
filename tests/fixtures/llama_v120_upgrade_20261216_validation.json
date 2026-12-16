@@ -1,0 +1,309 @@
+{
+  "date": "2026-12-16",
+  "revision": "7b923e60af99239b876f33c192b736623ab573cf",
+  "baseline": "1579b02545274244eb159d204218d8dfab37baf0",
+  "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0",
+  "patches": {
+    "patch.llama-conversation-cache-v110": "16cfedae219fdf8998486fc1df5eb956f857f44f23e644b755d292caff49b1cb",
+    "patch.llama-cache-restore-atomic-v110": "2be41dacb04a97f890833ac7c8811fd37316e4536c85f52c1350a39c2444e595",
+    "patch.llama-cache-storage-v110": "ebf2512249180063a0987bfe44f848641c4f243a93f675274f47785897c80921",
+    "patch.llama-mtp-resume-v110": "d8eaef3afd2d72978aea53bad4dee06ac257d98f8283dce48e56b4f7fc965177",
+    "patch.llama-checkpoint-coverage-qwen4": "9d8f584d2b8ce9195b067e753c5e629322d6bc49be55e2e508a442cfbae42724",
+    "patch.llama-checkpoint-entry-window": "d540b689360ee9efe7c5a45d24f2d473b5798aeb5ef8792dee49adbf687ffd5d",
+    "patch.llama-cache-retention-v120": "5727f51e796aca545450684cd4ea54ff7dd7d684f65a0e87baaf1aa0ae1ba833",
+    "patch.llama-cuda-q4-kv-fusion-v120": "92ef0bfd61ebef3d011ea0f97b532c32852d9d0d45a1a42f51c5fb7e81c932fa",
+    "patch.llama-prefix-anchor-v110": "f0c132a3445f5aa93684bef624596a6ba0b4ad1e3b2cd5f9db58eec7ab66da89"
+  },
+  "build": {
+    "backend": "CUDA 12.8, SM86, GGML_NATIVE=OFF, NCCL off",
+    "additional_compile_only": "Attention dispatcher, 4x8 MMA and Q4_0 256x256 tile for SM89 and SM120a",
+    "baseline_and_dependency_image": "sha256:998310eabd85f607f0cba4d0968036b8f3d3b421a66934b755803f493d9fb19e",
+    "rollback": "Local isolated processes only. No deployed containers or weights replaced."
+  },
+  "model": "unsloth/Qwen4-35B-A3B-GGUF",
+  "model_revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b",
+  "quant": "UD-IQ3_XXS",
+  "gpu": "NVIDIA GeForce RTX 3090 Ti",
+  "profile": {
+    "context": 230000,
+    "batch": 2048,
+    "ubatch": 1024,
+    "kv": "q4_0",
+    "draft_kv": "q4_0",
+    "draft_ubatch": 512,
+    "mtp_tokens": 2,
+    "mtp_p_min": 0.1,
+    "projector": "BF16",
+    "placement": "-ngl -1, lazy CPU per-layer token embeddings",
+    "parallel": 1
+  },
+  "method": "Alternating v1.1.1 / v1.2.0 / v1.2.0 / v1.1.1. Fresh processes with a warm-up, 384 greedy tokens per request, no prompt reuse. Direct llama-server timings. GPU MiB are per-process samples after each request. Initial runs overlapping compilation excluded from speed results.",
+  "quality": "One eight-field Python trace, mid-prompt key retrieval and screenshot per engine. Perplexity uses 48 chunks of 512 tokens per code corpus with Q4_0 KV.",
+  "corpus_sha256": [
+    "458ef4e966d760019760e9a25cde865c0e5306dfc62f57caf1195a5fea9a9748",
+    "d4e4e392675b2e2f8f74e31b4a3433bba171bfb49d24b2f6bac227a10591707a"
+  ],
+  "results": {
+    "v1.1.1": {
+      "perplexity": {
+        "corpus": {
+          "ppl": 3.8714,
+          "standard_error": 0.08421
+        },
+        "holdout": {
+          "ppl": 2.8971,
+          "standard_error": 0.05637
+        }
+      },
+      "tracing_correct": [
+        "c1",
+        "s2"
+      ],
+      "tracing_total": 8,
+      "tracing_input": 75596,
+      "retrieval_input": 199647,
+      "retrieval_ok": true,
+      "vision_ok": true,
+      "speed": {
+        "confirm": {
+          "input": 74851,
+          "averages": {
+            "prefill": 3713.115,
+            "decode": 115.3,
+            "wall": 23.521,
+            "gpu_mib": 21938
+          },
+          "runs": [
+            {
+              "wall": 23.519,
+              "input": 74851,
+              "cached": 0,
+              "output": 384,
+              "prefill": 3711.16,
+              "decode": 115.71,
+              "draft": 314,
+              "accepted": 226,
+              "output_sha": "3595c70e02ef5a4f019749145de212f91769b525cea50e2620bf9c16c94fd0fa",
+              "gpu_mib": 21938
+            },
+            {
+              "wall": 23.524,
+              "input": 74851,
+              "cached": 0,
+              "output": 384,
+              "prefill": 3715.07,
+              "decode": 114.89,
+              "draft": 314,
+              "accepted": 226,
+              "output_sha": "3595c70e02ef5a4f019749145de212f91769b525cea50e2620bf9c16c94fd0fa",
+              "gpu_mib": 21938
+            }
+          ]
+        },
+        "long": {
+          "input": 96157,
+          "averages": {
+            "prefill": 3705.415,
+            "decode": 114.81,
+            "wall": 29.532,
+            "gpu_mib": 21938
+          },
+          "runs": [
+            {
+              "wall": 29.59,
+              "input": 96157,
+              "cached": 0,
+              "output": 384,
+              "prefill": 3673.36,
+              "decode": 120.69,
+              "draft": 283,
+              "accepted": 240,
+              "output_sha": "c8600e7caa2ae2fa357da0560a36e8aeb4003e5cb74fdacd9e1db9f378f27007",
+              "gpu_mib": 21938
+            },
+            {
+              "wall": 29.473,
+              "input": 96157,
+              "cached": 0,
+              "output": 384,
+              "prefill": 3737.47,
+              "decode": 108.93,
+              "draft": 283,
+              "accepted": 240,
+              "output_sha": "c8600e7caa2ae2fa357da0560a36e8aeb4003e5cb74fdacd9e1db9f378f27007",
+              "gpu_mib": 21938
+            }
+          ]
+        }
+      }
+    },
+    "v1.2.0": {
+      "perplexity": {
+        "corpus": {
+          "ppl": 3.8666,
+          "standard_error": 0.08409
+        },
+        "holdout": {
+          "ppl": 2.9082,
+          "standard_error": 0.05651
+        }
+      },
+      "tracing_correct": [
+        "c1",
+        "s2"
+      ],
+      "tracing_total": 8,
+      "tracing_input": 75596,
+      "retrieval_input": 199647,
+      "retrieval_ok": true,
+      "vision_ok": true,
+      "speed": {
+        "confirm": {
+          "input": 74851,
+          "averages": {
+            "prefill": 4129.2,
+            "decode": 137.345,
+            "wall": 20.957,
+            "gpu_mib": 20500
+          },
+          "runs": [
+            {
+              "wall": 21.084,
+              "input": 74851,
+              "cached": 0,
+              "output": 384,
+              "prefill": 4102.25,
+              "decode": 136.89,
+              "draft": 330,
+              "accepted": 217,
+              "output_sha": "4c0415529facabc381be88be1ed8966e6e53a08f90ccfe544c32870247f16489",
+              "gpu_mib": 20500
+            },
+            {
+              "wall": 20.83,
+              "input": 74851,
+              "cached": 0,
+              "output": 384,
+              "prefill": 4156.15,
+              "decode": 137.8,
+              "draft": 330,
+              "accepted": 217,
+              "output_sha": "4c0415529facabc381be88be1ed8966e6e53a08f90ccfe544c32870247f16489",
+              "gpu_mib": 20500
+            }
+          ]
+        },
+        "long": {
+          "input": 96157,
+          "averages": {
+            "prefill": 3980.855,
+            "decode": 139.78,
+            "wall": 27.12,
+            "gpu_mib": 20506
+          },
+          "runs": [
+            {
+              "wall": 26.939,
+              "input": 96157,
+              "cached": 0,
+              "output": 384,
+              "prefill": 3985.0,
+              "decode": 147.68,
+              "draft": 298,
+              "accepted": 234,
+              "output_sha": "38dbeda246feb9d3f679e818a3487b4b69d5e222ea77669607007bc5f2fe81e4",
+              "gpu_mib": 20506
+            },
+            {
+              "wall": 27.301,
+              "input": 96157,
+              "cached": 0,
+              "output": 384,
+              "prefill": 3976.71,
+              "decode": 131.88,
+              "draft": 298,
+              "accepted": 234,
+              "output_sha": "38dbeda246feb9d3f679e818a3487b4b69d5e222ea77669607007bc5f2fe81e4",
+              "gpu_mib": 20506
+            }
+          ]
+        }
+      }
+    }
+  },
+  "limits": "One GPU, quant and slot. No production traffic, routed latency, full image rebuild, alternative GPU runtime or general quality evaluation.",
+  "model_shard_1_sha256": "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30",
+  "prompts": {
+    "confirm": {
+      "task": "code review",
+      "sha256": "61ba6c9d861da7dc1bc059156911333e0b10b4f9c127888a3aff2f148c92da5a"
+    },
+    "long": {
+      "task": "unit test generation",
+      "sha256": "e0805bd00843645a5ef37f1545f7f253080e98f9c6ffe10fd30c1a67a3f1fc09"
+    }
+  },
+  "extra_trial": {
+    "version": "v1.2.0",
+    "ubatch": 2048,
+    "method": "Only the target microbatch changed. One additional run, excluded from the release comparison.",
+    "requests": {
+      "confirm": {
+        "wall": 19.199,
+        "input": 74851,
+        "cached": 0,
+        "output": 384,
+        "prefill": 4543.93,
+        "decode": 142.84,
+        "draft": 319,
+        "accepted": 223,
+        "output_sha": "fdafbb69ee16426fa2cd0c9f996ef01dda8a69160a034a384e2861296051c5e1",
+        "gpu_mib": 21020
+      },
+      "long": {
+        "wall": 24.64,
+        "input": 96157,
+        "cached": 0,
+        "output": 384,
+        "prefill": 4395.84,
+        "decode": 150.69,
+        "draft": 277,
+        "accepted": 244,
+        "output_sha": "8917c795e9f116a120ccd454447ea80fd447ed48a2764c0dd7d1240b0552bbc3",
+        "gpu_mib": 21030
+      }
+    },
+    "repeat_during_compilation": {
+      "confirm": {
+        "wall": 20.282,
+        "input": 74851,
+        "cached": 0,
+        "output": 384,
+        "prefill": 4336.35,
+        "decode": 128.73,
+        "draft": 319,
+        "accepted": 223,
+        "output_sha": "fdafbb69ee16426fa2cd0c9f996ef01dda8a69160a034a384e2861296051c5e1",
+        "gpu_mib": 21020
+      },
+      "long": {
+        "wall": 24.644,
+        "input": 96157,
+        "cached": 0,
+        "output": 384,
+        "prefill": 4382.07,
+        "decode": 160.17,
+        "draft": 277,
+        "accepted": 244,
+        "output_sha": "8917c795e9f116a120ccd454447ea80fd447ed48a2764c0dd7d1240b0552bbc3",
+        "gpu_mib": 21030
+      }
+    }
+  },
+  "tests": {
+    "compose": 1,
+    "native-package-tests": 77,
+    "native-engine-tests": 4,
+    "native-reference-tests": 5
+  }
+}

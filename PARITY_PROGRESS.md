@@ -2,6 +2,54 @@
 
 The goal remains behavior parity with ezlocalai within the scope below, with all first-party executable code implemented in C++. It is **not complete**.
 
+## llama.cpp v1.2.0 and long-context Qwen4 inference (2026-12-16)
+
+Pinned the management tool, Dockerfiles and Compose builds to
+`7b923e60af99239b876f33c192b736623ab573cf` ([v1.2.0](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0)).
+The nine patches retain bounded checkpoint admission and prefix anchors
+across upstream's pruning change. The Ada attention patch now shares
+upstream's Q4 type mapping with the new CUDA tile kernels. The upgrade
+test covers removal of the v1.1.1 patches, clean installation, idempotence
+and recovery from partial installs. All 3 pristine and 18 patched source
+fingerprints matched.
+
+On a physical RTX 3090 Ti, both engines used the same updated Unsloth
+Qwen4-35B-A3B UD-IQ3_XXS weights, 230,000 context, 2,048 batch, 1,024
+microbatch, Q4_0 KV, two-token MTP, 512 draft microbatch and BF16 projector.
+Each cell averages two uncached requests per version with 384 greedy output
+tokens. Fresh servers ran in v1.1.1, v1.2.0, v1.2.0, v1.1.1 order.
+
+| Input tokens | Prefill tokens/s, old → new | Decode tokens/s, old → new | Wall seconds, old → new |
+| ---: | ---: | ---: | ---: |
+| 74,851 | 3,713 → 4,129 (+11.2%) | 115.3 → 137.3 (+19.1%) | 23.52 → 20.96 |
+| 96,157 | 3,705 → 3,981 (+7.4%) | 114.8 → 139.8 (+21.7%) | 29.53 → 27.12 |
+
+Post-request GPU memory fell from 21,938 MiB to 20,500–20,506 MiB per
+process. Greedy outputs differed across releases, so decode includes
+differences in token sequences and draft acceptance.
+
+Both versions retrieved a marker from 199,647 tokens and identified the
+paused service in a screenshot. Both answered only 2 of 8 fields correctly
+on one Python tracing task. Perplexity moved from 3.8714 to 3.8666 and
+from 2.8971 to 2.9082 on two code samples (48 × 512 tokens each).
+These checks show no consistent quality gain.
+
+A separate v1.2.0 trial with a 2,048 microbatch reached 4,544 and 4,396
+prefill tokens/s, using 21,020 and 21,030 MiB respectively. It is excluded
+from the matched comparison. A repeat during compilation reached 4,336
+and 4,382 prefill tokens/s. No worker tuning defaults changed.
+
+The native package gate passed 77/77 in the existing CUDA dependency image
+`sha256:998310eabd85f607f0cba4d0968036b8f3d3b421a66934b755803f493d9fb19e`
+with a rebuilt CPU llama.cpp. The same image supplied the v1.1.1 CUDA
+baseline. Compose passed 1/1, engine tests passed 4/4 and
+Python reference tests passed 5/5 at `0f7e9f4`.
+The CUDA v1.2.0 server ran locally on SM86.
+Selected attention units also compiled for SM89 and SM120a. No physical
+4090 or 5090, other backends, end-to-end image build or router traffic
+were tested. No deployment changed or required a rollback tag.
+See [the validation record](tests/fixtures/llama_v120_upgrade_20261216_validation.json).
+
 ## llama.cpp v1.1.1 and Qwen4 on xt-3090 (2026-12-04)
 
 The native engine now pins the commit behind upstream v1.1.1,
