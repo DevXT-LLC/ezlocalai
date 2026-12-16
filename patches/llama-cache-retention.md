@@ -1,8 +1,9 @@
 # Retain shared conversation checkpoints within the actual byte budget
 
-The seventh managed patch applies only to the qualified llama.cpp pin
-`620d2225cc436ab0b001e3200e590e3b286ef9ab`. It changes retention decisions;
-model execution, checkpoint serialization and configured limits stay unchanged.
+The seventh managed patch controls checkpoint admission and accounting.
+For v1.2.0, `llama-cache-retention-v120.patch` replaces upstream's new
+reverse scan with the existing bounded admission helper. The prefix-anchor
+patch then protects the earliest useful checkpoint during eviction.
 
 ## Shared backing accounting
 

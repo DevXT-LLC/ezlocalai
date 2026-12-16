@@ -1,5 +1,14 @@
 # CUDA Q4 KV loading for F16 attention
 
+## v1.2.0 compatibility (2026-12-16)
+
+The release adds Q4_0 and Q8_0 loaders for the tile kernel.
+`llama-cuda-q4-kv-fusion-v120.patch` uses the upstream Q4_0 type mapping
+and preserves the swizzled 256-channel MMA loader for eligible Ada devices.
+The upstream tile path retains its own non-swizzled specialization and
+column offsets. The occupancy guard and diagnostic counters still apply
+to the managed MMA path.
+
 ## v1.1.0 Compatibility (2026-11-26)
 
 `llama-cuda-q4-kv-fusion-v110.patch` implements the Q4 loader through upstream's
