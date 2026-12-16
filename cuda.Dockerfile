@@ -68,34 +68,48 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LLAMA_CPP_FLASH_ATTENTION=true \
     KV_CACHE_TYPE=q4_0
 
-RUN apt-get update --fix-missing && \
-    apt-get install -y --no-install-recommends \
-        ca-certificates \
-        cmake \
-        curl \
-        ffmpeg \
-        g++ \
-        gcc \
-        git \
-        libcurl4-openssl-dev \
-        libssl-dev \
-        zlib1g-dev \
-        libbrotli-dev \
-        libicu-dev \
-        libpng-dev \
-        libjpeg-dev \
-        libwebp-dev \
-        libavcodec-dev \
-        libavformat-dev \
-        libavutil-dev \
-        libswscale-dev \
-        libswresample-dev \
-        libopenblas-dev \
-        libportaudio2 \
-        nlohmann-json3-dev \
-        make \
-        poppler-utils \
-        pkg-config && \
+RUN set -eu; \
+    apt_opts="-o Acquire::Retries=5 -o Acquire::http::Pipeline-Depth=0 -o Acquire::By-Hash=yes"; \
+    attempt=1; \
+    while :; do \
+        rm -rf /var/lib/apt/lists/*; \
+        if apt-get $apt_opts update --fix-missing && \
+            apt-get $apt_opts install -y --no-install-recommends \
+                ca-certificates \
+                cmake \
+                curl \
+                ffmpeg \
+                g++ \
+                gcc \
+                git \
+                libcurl4-openssl-dev \
+                libssl-dev \
+                zlib1g-dev \
+                libbrotli-dev \
+                libicu-dev \
+                libpng-dev \
+                libjpeg-dev \
+                libwebp-dev \
+                libavcodec-dev \
+                libavformat-dev \
+                libavutil-dev \
+                libswscale-dev \
+                libswresample-dev \
+                libopenblas-dev \
+                libportaudio2 \
+                nlohmann-json3-dev \
+                make \
+                poppler-utils \
+                pkg-config; then \
+            break; \
+        fi; \
+        if [ "$attempt" -ge 3 ]; then \
+            exit 1; \
+        fi; \
+        echo "apt-get failed on attempt ${attempt}; clearing lists and retrying..." >&2; \
+        sleep "$((attempt * 5))"; \
+        attempt=$((attempt + 1)); \
+    done; \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/* /tmp/* /var/tmp/*
 
