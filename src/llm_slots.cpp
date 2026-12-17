@@ -1,4 +1,5 @@
 #include "ezlocalai/llm_slots.hpp"
+#include "ezlocalai/qwen4_model.hpp"
 #include <algorithm>
 #include <unicode/ustring.h>
 
@@ -41,8 +42,13 @@ std::optional<std::string> resolve_llm_slot_model(const std::vector<LlmReplica> 
     if (id) for (const auto &replica : replicas) if (replica.id == *id) return replica.source;
     return replicas.front().source;
 }
+bool llm_requires_single_slot(const std::string &model, int64_t parallel, bool speculative) {
+    // Qwen4 uses embedded MTP. llama.cpp v1.2.0 can share one model across
+    // explicit slots. Keep automatic speculative parallelism at one.
+    return speculative && !(parallel > 1 && qwen4_35b_a3b(model));
+}
 int64_t llm_replica_capacity(const LlmReplica &replica) {
-    if (replica.speculative) return 1;
+    if (llm_requires_single_slot(replica.source, replica.parallel, replica.speculative)) return 1;
     if (replica.actual_parallel && *replica.actual_parallel) return std::max<int64_t>(1, *replica.actual_parallel);
     if (!replica.parallel) return std::min<int64_t>(16, std::max<int64_t>(1, replica.context / 32768));
     return std::max<int64_t>(1, replica.parallel);

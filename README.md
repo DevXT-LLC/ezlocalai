@@ -877,6 +877,18 @@ vision projector, and memory-maps the engram on the CPU. Automatic speculative
 decoding uses the embedded MTP head with a two-token draft. The default context
 is 262,144 tokens and can be increased with `LLM_MAX_TOKENS` as memory permits.
 
+For Qwen4 with MTP, an explicit `N_PARALLEL` greater than one now shares
+one llama-server and divides `LLM_MAX_TOKENS` among its slots. Earlier
+workers started a full model copy for each MTP slot. When upgrading, check
+the per-request limit. For example, `LLM_MAX_TOKENS=1048576` and
+`N_PARALLEL=4` give each request 262,144 tokens including output. Leave
+`N_PARALLEL=1` for a single slot. Repeat the model in `DEFAULT_MODEL`
+with one slot per entry if separate copies are intentional.
+
+WorkerRouter can limit admission to one request per resident copy even
+when a server has more slots. Check the router policy before relying on
+concurrent dispatch. Multiple long prompts can also delay ongoing decode.
+
 Requests default to high reasoning effort with thinking history preserved,
 temperature 1.0, top-p 0.95 and top-k 20. With `reasoning_effort="off"` or
 `chat_template_kwargs.enable_thinking=false`, temperature defaults to 0.7,

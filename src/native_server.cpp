@@ -10723,7 +10723,8 @@ bool LlamaCppInferenceBackend::load_server_once_locked(Server *server, std::stri
                 args.push_back(kv_cache_type);
             }
             speculative_type = llm_speculative_backend(llm_catalog_.source(server->model_id), speculative_environment("LLM_SPECULATIVE_TYPE", "auto"));
-            const auto parallel = llm_parallel_parameter(llm_catalog_.configs.at(server->model_id).parallel, context_size, speculative_type != "none");
+            const auto parallel = llm_parallel_parameter(llm_catalog_.configs.at(server->model_id).parallel,
+                context_size, speculative_type != "none", llm_catalog_.source(server->model_id));
             args.insert(args.end(), {"-np", std::to_string(parallel)});
             if (!extra_has_any({"--cont-batching", "-cb", "--no-cont-batching", "-nocb"})) args.push_back("--cont-batching");
             if (!extra_has_any({"--warmup", "--no-warmup"})) args.push_back("--warmup");
@@ -11088,7 +11089,7 @@ InferenceResult LlamaCppInferenceBackend::forward(const std::string &path, const
                             llm_catalog_.configs.at(server->model_id).speculative_type);
                         single_slot = swap_llm_residency_ || server->llm_parallel.value_or(
                             llm_parallel_parameter(llm_catalog_.configs.at(server->model_id).parallel,
-                                server->context_size, speculative_type != "none")) == 1;
+                                server->context_size, speculative_type != "none", source_model)) == 1;
                     }
                     if (path == "/v1/completions") llm_completion_callback_guard(engine_body);
                 } catch (const LlmParameterError &failure) {
@@ -11169,7 +11170,8 @@ InferenceResult LlamaCppInferenceBackend::forward(const std::string &path, const
                 && llm_inference_reload_allowed(llm_catalog_.available.size(),
                     std::max<int64_t>(1, server->llm_parallel.value_or(
                         llm_parallel_parameter(llm_catalog_.configs.at(server->model_id).parallel,
-                            server->context_size, llm_catalog_.configs.at(server->model_id).speculative_type != "none"))))
+                            server->context_size, llm_catalog_.configs.at(server->model_id).speculative_type != "none",
+                            source_model))))
                 && llama_memory_error_text(outcome.failure->message)) {
                 const int next_gpu_layers = llama_next_reduced_gpu_layers(
                     server->current_gpu_layers,

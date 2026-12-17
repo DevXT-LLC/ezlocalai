@@ -11,7 +11,8 @@ struct LlmParameterError : std::runtime_error {
 };
 std::string llm_parameter_integer(const std::string &raw);
 void validate_llm_reasoning_budget(const std::string &raw);
-int32_t llm_parallel_parameter(int64_t requested, int64_t context, bool speculative);
+int32_t llm_parallel_parameter(int64_t requested, int64_t context, bool speculative,
+    const std::string &model = {});
 int llm_image_min_tokens(const std::string &model);
 struct LlmTensorParameters { bool split_none = false, fit = true; };
 // CommonParams.tensor_split returns a list copy in the pinned binding. The
