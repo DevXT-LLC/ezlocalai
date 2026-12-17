@@ -2,6 +2,24 @@
 
 The goal remains behavior parity with ezlocalai within the scope below, with all first-party executable code implemented in C++. It is **not complete**.
 
+## Synchronize the Whisper resource check (2026-12-16)
+
+The CUDA build for `65ae0f9` stopped in `native_http` on the loaded STT
+model assertion. The previous test sampled resources 200 ms after starting
+a thread. The test now waits for the Whisper fixture to record its arguments
+and holds the process until the resource response arrives. Both waits are
+bounded. The model, device, busy slot and transcript assertions remain.
+
+In test image `998310eabd85` the native HTTP suite passed twice. A separate
+build with a 450 ms delay before dispatch reproduced the exact old failure
+and passed with synchronization. The music fixture passed 681 runtime and
+45 precache cases. The package run passed 77 tests without the reference
+checkout using `-O1 -DNDEBUG`. It did not run the extra CUDA fleet test or
+establish the exact scheduling delay on the original builder. The failed
+build replaced no CUDA workers. Their rollback tag is
+`ezlocalai:rollback-before-shared-slots-20261216`.
+See `tests/fixtures/whisper_http_sync_20261216_validation.json`.
+
 ## Shared Qwen4 MTP slots (2026-12-16)
 
 On the GB10, requesting four Qwen4 MTP slots caused separate copies of the

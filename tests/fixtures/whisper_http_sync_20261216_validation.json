@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-16",
+  "base": "65ae0f9",
+  "failure": {
+    "deployment": "1797480007483-08483836",
+    "job": "86424546842ae0ccc713d7e6c7002b2f",
+    "test": "native_http",
+    "assertion": "resources during stt loaded model",
+    "passed": 77,
+    "failed": 1,
+    "workers_replaced": 0
+  },
+  "local": {
+    "test_image": "sha256:998310eabd85f607f0cba4d0968036b8f3d3b421a66934b755803f493d9fb19e",
+    "optimization": "-O1 -DNDEBUG",
+    "native_http_repeats": 2,
+    "delayed_request_ms": 450,
+    "old_failure_reproduced": true,
+    "new_delayed_pass": true,
+    "music_runtime_cases": 681,
+    "music_precache_cases": 45,
+    "package_gate_without_python_checkout": 77,
+    "package_failures": 0
+  },
+  "rollback": "ezlocalai:rollback-before-shared-slots-20261216",
+  "limits": "The simulated delay demonstrates the race. Exact timing of the original failure is unknown. The local package run excludes the CUDA hardware profile. No production code changed."
+}

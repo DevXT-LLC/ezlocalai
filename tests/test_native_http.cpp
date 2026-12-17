@@ -4660,9 +4660,11 @@ int main() {
     expect(completion_voice_asset.find("RIFFCOMPLETIONVOICE") != std::string::npos, "completion voice output body");
     setenv("VOICE_SERVER", "", 1);
 
+    const auto whisper_started = test_cwd / "slow-whisper.args";
+    const auto whisper_release = test_cwd / "slow-whisper.release";
     const auto fake_slow_whisper_bin = test_cwd / "fake-slow-whisper-cli";
     {
-        write_whisper_fixture(fake_slow_whisper_bin, "{\"language\":\"en\",\"text\":\"slow native transcript\",\"segments\":[{\"id\":0,\"start\":0.0,\"end\":1.0,\"text\":\"slow native transcript\"}]}", {}, 1000, "");
+        write_whisper_fixture(fake_slow_whisper_bin, "{\"language\":\"en\",\"text\":\"slow native transcript\",\"segments\":[{\"id\":0,\"start\":0.0,\"end\":1.0,\"text\":\"slow native transcript\"}]}", whisper_started, 0, "", whisper_release);
     }
     std::filesystem::permissions(
         fake_slow_whisper_bin,
@@ -4685,14 +4687,20 @@ int main() {
     std::thread slow_stt_thread([&]() {
         slow_stt_response = request(slow_stt_raw);
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // Capture resources only while the fixture is alive, even on a busy build host.
+    const auto whisper_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (!std::filesystem::exists(whisper_started) && std::chrono::steady_clock::now() < whisper_deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const bool whisper_running = std::filesystem::exists(whisper_started);
     auto resources_during_stt = request("GET /v1/resources HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret\r\n\r\n");
+    std::ofstream(whisper_release).close();
+    slow_stt_thread.join();
+    expect(whisper_running, "whisper fixture did not start before the deadline");
     expect(resources_during_stt.find("200 OK") != std::string::npos, "resources during stt status");
     expect(resources_during_stt.find("\"loaded_models\":{\"stt\":{") != std::string::npos, "resources during stt loaded model");
     expect(resources_during_stt.find("\"name\":\"fake-whisper-model.bin\"") != std::string::npos, "resources during stt model name");
     expect(resources_during_stt.find("\"device\":\"whisper.cpp\"") != std::string::npos, "resources during stt device");
     expect(resources_during_stt.find("\"stt\":{\"capacity\":1,\"in_flight\":1,\"queued\":0,\"available\":0}") != std::string::npos, "resources during stt slot busy");
-    slow_stt_thread.join();
     expect(slow_stt_response.find("200 OK") != std::string::npos, "slow local whisper stt status");
     expect(slow_stt_response.find("\"text\":\"slow native transcript\"") != std::string::npos, "slow local whisper stt body");
     setenv("WHISPER_CPP_BIN", fake_whisper_bin.c_str(), 1);

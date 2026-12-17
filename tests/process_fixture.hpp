@@ -14,6 +14,7 @@ struct ProcessFixture {
     bool fail_first_launch = false;
     std::string output;
     std::string whisper_json;
+    std::string release_path = {};
 };
 
 inline void write_process_fixture(const std::filesystem::path &path, const ProcessFixture &fixture) {
@@ -21,7 +22,8 @@ inline void write_process_fixture(const std::filesystem::path &path, const Proce
     std::ofstream out(path.string() + ".fixture");
     out << std::quoted(fixture.arguments_path) << '\n' << fixture.append_launch << '\n'
         << fixture.delay_ms << '\n' << fixture.exit_status << '\n' << fixture.fail_first_launch << '\n'
-        << std::quoted(fixture.output) << '\n' << std::quoted(fixture.whisper_json) << '\n';
+        << std::quoted(fixture.output) << '\n' << std::quoted(fixture.whisper_json) << '\n'
+        << std::quoted(fixture.release_path) << '\n';
     if (!out) throw std::runtime_error("cannot write native process fixture");
 }
 
@@ -36,6 +38,6 @@ inline void write_output_fixture(const std::filesystem::path &path, const std::s
 
 inline void write_whisper_fixture(const std::filesystem::path &path, const std::string &json,
                                  const std::filesystem::path &arguments = {}, int delay_ms = 0,
-                                 const std::string &output = {}) {
-    write_process_fixture(path, {arguments.string(), false, delay_ms, 0, false, output, json});
+                                 const std::string &output = {}, const std::filesystem::path &release = {}) {
+    write_process_fixture(path, {arguments.string(), false, delay_ms, 0, false, output, json, release.string()});
 }
