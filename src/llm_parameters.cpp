@@ -31,9 +31,10 @@ void validate_llm_reasoning_budget(const std::string &raw) {
     if (!configuration_integer_less(value, "0"))
         throw LlmParameterError("AttributeError", "'xllamacpp.xllamacpp.CommonParams' object has no attribute 'reasoning_budget'");
 }
-int32_t llm_parallel_parameter(int64_t requested, int64_t context, bool speculative) {
+int32_t llm_parallel_parameter(int64_t requested, int64_t context, bool speculative,
+    const std::string &model) {
+    if (llm_requires_single_slot(model, requested, speculative)) return 1;
     if (!requested) requested = std::min<int64_t>(16, std::max<int64_t>(1, context / 32768));
-    if (speculative) requested = 1;
     if (requested < std::numeric_limits<int32_t>::min() || requested > std::numeric_limits<int32_t>::max())
         throw LlmParameterError("OverflowError", "value too large to convert to int32_t");
     return static_cast<int32_t>(requested);

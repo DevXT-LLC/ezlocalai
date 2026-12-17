@@ -1,3 +1,4 @@
+#include "ezlocalai/llm_catalog.hpp"
 #include "ezlocalai/llm_slots.hpp"
 #include "ezlocalai/native_server.hpp"
 #include "ezlocalai/environment_defaults.hpp"
@@ -113,6 +114,79 @@ void automatic_managed_selection(){
     for(int i=0;i<5;++i){std::istringstream pids(read(dir/("launch-"+std::to_string(port+i))));for(int pid;pids>>pid;)expect(kill(pid,0)!=0,"automatic child reaped");}fs::remove_all(dir);
 }
 
+void qwen4_shared_mtp() {
+    environment();
+    const std::string qwen = "unsloth/Qwen4-35B-A3B-GGUF";
+    const std::string lfm = "LiquidAI/LFM3-Omni-2B-GGUF";
+    ezlocalai::LlmCatalogSettings settings;
+    settings.models = qwen + "," + lfm;
+    settings.parallels = "4,1";
+    settings.contexts = "1048576,32000";
+    for (const auto mode : {"auto", "mtp", "none"}) {
+        settings.speculative_type = mode;
+        const auto catalog = ezlocalai::parse_llm_catalog(settings);
+        expect(catalog.automatic.empty() && catalog.available.size() == 2, "one server per source");
+        auto replicas = catalog.replicas();
+        expect(replicas[0].speculative == (settings.speculative_type != "none"), "preserve Qwen4 MTP");
+        expect(replicas[0].context == 1048576 && ezlocalai::llm_model_capacity(replicas, qwen, false) == 4,
+               "shared Qwen4 capacity");
+        expect(!replicas[1].speculative && replicas[1].context == 32000 && replicas[1].parallel == 1,
+               "independent realtime server");
+        ezlocalai::LlmSlotState state;
+        for (int i = 0; i < 4; ++i) {
+            const auto slot = ezlocalai::try_acquire_llm_slot(replicas, state, qwen, {}, false, false);
+            expect(slot.acquired && slot.replica == qwen, "four slots share one Qwen4 replica");
+        }
+        expect(!ezlocalai::try_acquire_llm_slot(replicas, state, qwen, {}, false, false).acquired, "fifth waits");
+        replicas[0].actual_parallel = 2;
+        expect(ezlocalai::llm_model_capacity(replicas, qwen, false) == 2, "loaded capacity wins");
+    }
+    auto automatic = settings;
+    automatic.speculative_type = "auto";
+    automatic.parallels = "0,1";
+    const auto single = ezlocalai::parse_llm_catalog(automatic).replicas();
+    expect(single.size() == 2 && ezlocalai::llm_replica_capacity(single.front()) == 1,
+           "automatic MTP parallelism stays at one");
+    automatic.models = qwen + "," + qwen;
+    automatic.parallels = "1,1";
+    const auto copies = ezlocalai::parse_llm_catalog(automatic).replicas();
+    expect(copies.size() == 2 && copies[0].source == qwen && copies[1].source == qwen
+           && copies[0].id != copies[1].id, "explicit model copies remain independent");
+
+    setenv("DEFAULT_MODEL", settings.models.c_str(), 1);
+    setenv("N_PARALLEL", settings.parallels.c_str(), 1);
+    unsetenv("LLAMA_CPP_CONTEXT");
+    setenv("LLM_MAX_TOKENS", settings.contexts.c_str(), 1);
+    setenv("LLM_SPECULATIVE_TYPE", "auto", 1);
+    setenv("LLM_MODEL_RESIDENCY", "resident", 1);
+    setenv("GPU_LAYERS", "0", 1);
+    setenv("LLAMA_CPP_SERVER_BIN", TEST_EMBEDDING_FIXTURE_BIN, 1);
+    setenv("LLAMA_CPP_START_TIMEOUT", "2", 1);
+    const auto dir = fs::temp_directory_path() / ("ezl-qwen4-slots-" + std::to_string(getpid()));
+    fs::create_directories(dir);
+    std::ofstream(dir / "qwen.gguf") << "GGUF fixture";
+    std::ofstream(dir / "lfm.gguf") << "GGUF fixture";
+    const auto paths = (dir / "qwen.gguf").string() + "," + (dir / "lfm.gguf").string();
+    setenv("LLAMA_CPP_MODEL_PATHS", paths.c_str(), 1);
+    setenv("EMBEDDING_FIXTURE_DIR", dir.c_str(), 1);
+    const int port = adjacent_ports();
+    setenv("LLAMA_CPP_SERVER_PORT", std::to_string(port).c_str(), 1);
+    {
+        ezlocalai::LlamaCppInferenceBackend backend(settings.models);
+        std::string error;
+        const bool ready = backend.warmup(&error);
+        expect(ready && error.empty(), "Qwen4 warmup " + error);
+        const auto args = read(dir / ("args-" + std::to_string(port)));
+        expect(args.find("-np\n4\n") != std::string::npos && args.find("-c\n1048576\n") != std::string::npos
+               && args.find("--spec-type\ndraft-mtp\n") != std::string::npos, "four-slot MTP command");
+        expect(backend.loaded_model_contexts().at(qwen) == 262144, "router context per slot");
+        expect(backend.loaded_model_contexts().at(lfm) == 32000, "separate LFM3 context");
+        const auto live = backend.llm_replica_state().value();
+        expect(live.size() == 2 && ezlocalai::llm_model_capacity(live, qwen, false) == 4, "live slot count");
+    }
+    fs::remove_all(dir);
+}
+
 void managed_selection(){
     environment();setenv("N_PARALLEL","0",1);setenv("LLAMA_CPP_CONTEXT","65536",1);setenv("GPU_LAYERS","0",1);setenv("LLAMA_CPP_SERVER_BIN",TEST_EMBEDDING_FIXTURE_BIN,1);setenv("LLAMA_CPP_START_TIMEOUT","2",1);
     const auto dir=fs::temp_directory_path()/("ezl-slots-"+std::to_string(getpid()));fs::create_directories(dir);const auto model=dir/"model.gguf";std::ofstream(model)<<"GGUF fixture";setenv("LLAMA_CPP_MODEL_PATH",model.c_str(),1);setenv("EMBEDDING_FIXTURE_DIR",dir.c_str(),1);const int port=adjacent_ports();setenv("LLAMA_CPP_SERVER_PORT",std::to_string(port).c_str(),1);
@@ -130,4 +204,4 @@ void managed_selection(){
     for(int i=0;i<3;++i){std::istringstream pids(read(dir/("launch-"+std::to_string(port+i))));for(int pid;pids>>pid;)expect(kill(pid,0)!=0,"replica process reaped");}fs::remove_all(dir);
 }
 }
-int main(int argc,char **argv){try{expect(argc==3,"reference root and fixture required");const auto count=reference_cases(argv[1],argv[2]);scheduling();managed_selection();automatic_scheduling();automatic_managed_selection();std::cout<<"Verified "<<count<<" source replica/slot cases and native concurrent/managed routing\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char **argv){try{expect(argc==3,"reference root and fixture required");const auto count=reference_cases(argv[1],argv[2]);scheduling();managed_selection();automatic_scheduling();automatic_managed_selection();qwen4_shared_mtp();std::cout<<"Verified "<<count<<" source replica/slot cases and native concurrent/managed routing\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

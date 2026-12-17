@@ -1,0 +1,102 @@
+{
+  "date": "2026-12-16",
+  "base": "5529e5d",
+  "tests": {
+    "cuda_package_without_reference": 77,
+    "engine": 4,
+    "reference": 7,
+    "failures": 0,
+    "test_image": "sha256:998310eabd85f607f0cba4d0968036b8f3d3b421a66934b755803f493d9fb19e",
+    "fixture": "Mixed Qwen4 and LFM3, shared reservations, independent explicit entries, per-slot context, captured -np 4 -c 1048576 --spec-type draft-mtp."
+  },
+  "physical_engine": {
+    "gpu": "NVIDIA GB10",
+    "version": "llama.cpp v1.2.0",
+    "worker_image": "sha256:6f9dd249e4ced6f8e2ce66f86b3caacd9fdda1a3529b859d1fafdaef8fc1b6dd",
+    "rollback": "ezlocalai:rollback-before-shared-slots-20261216",
+    "quant": "UD-IQ3_XXS",
+    "parallel": 4,
+    "total_context": 1048576,
+    "per_slot_context": 262144,
+    "mtp_tokens": 2,
+    "kv": "q8_0",
+    "batch": 8192,
+    "microbatch": 2048,
+    "draft_microbatch": 512,
+    "isolated_llama_server": {
+      "ok": true,
+      "start_avail": 74.67,
+      "loaded_avail": 35.5,
+      "smoke": {
+        "input": 35,
+        "cached": 0,
+        "output": 2,
+        "prefill": 28.94,
+        "decode": 23.82,
+        "wall": 1.309,
+        "draft": 2,
+        "accepted": 0,
+        "avail": 34.8
+      },
+      "3": {
+        "input": 74859,
+        "cached": 0,
+        "output": 192,
+        "prefill": 1690.84,
+        "decode": 1.67,
+        "wall": 159.013,
+        "draft": 152,
+        "accepted": 114,
+        "avail": 33.51
+      },
+      "2": {
+        "input": 74863,
+        "cached": 0,
+        "output": 192,
+        "prefill": 871.84,
+        "decode": 2.58,
+        "wall": 160.121,
+        "draft": 157,
+        "accepted": 112,
+        "avail": 33.52
+      },
+      "0": {
+        "input": 74866,
+        "cached": 0,
+        "output": 192,
+        "prefill": 603.5,
+        "decode": 5.24,
+        "wall": 160.593,
+        "draft": 154,
+        "accepted": 114,
+        "avail": 33.52
+      },
+      "1": {
+        "input": 74865,
+        "cached": 0,
+        "output": 192,
+        "prefill": 489.26,
+        "decode": 24.33,
+        "wall": 160.982,
+        "draft": 161,
+        "accepted": 110,
+        "avail": 33.54
+      },
+      "elapsed": 162.98,
+      "max_busy": 4,
+      "min_avail": 33.29,
+      "vision": {
+        "input": 260,
+        "cached": 0,
+        "output": 2,
+        "prefill": 331.3,
+        "decode": 15.15,
+        "wall": 2.761,
+        "draft": 2,
+        "accepted": 0,
+        "avail": 28.64
+      }
+    }
+  },
+  "limits": "Hardware measurements used the released llama-server in isolation alongside the existing worker. The changed worker was tested with a managed fixture. No candidate production image or four full windows tested before merge."
+}

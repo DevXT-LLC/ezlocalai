@@ -16,6 +16,7 @@ struct LlmReplica {
 };
 std::optional<std::string> resolve_llm_replica(const std::vector<LlmReplica> &replicas, const std::string &requested);
 std::optional<std::string> resolve_llm_slot_model(const std::vector<LlmReplica> &replicas, const std::string &requested);
+bool llm_requires_single_slot(const std::string &model, int64_t parallel, bool speculative);
 int64_t llm_replica_capacity(const LlmReplica &replica);
 int64_t llm_model_capacity(const std::vector<LlmReplica> &replicas, const std::optional<std::string> &model, bool swap);
 struct LlmSlotState {

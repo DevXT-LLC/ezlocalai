@@ -2,6 +2,26 @@
 
 The goal remains behavior parity with ezlocalai within the scope below, with all first-party executable code implemented in C++. It is **not complete**.
 
+## Shared Qwen4 MTP slots (2026-12-16)
+
+On the GB10, requesting four Qwen4 MTP slots caused separate copies of the
+model to start with 1,048,576 tokens each. The rollout was stopped and the
+single-slot settings restored. For Qwen4-35B-A3B only, explicit parallelism
+now shares one server. The catalog, startup parameters, capacity, streaming
+and retry paths use the same single-slot rule. Explicit duplicate entries
+remain separate. WorkerRouter still controls admission to busy copies.
+
+The native build in image `998310eabd85` passed 77 package tests without the
+Python checkout, four engine tests and seven reference tests. A managed
+fixture verified the Qwen4 command, four reservations and 262,144 tokens per
+slot alongside LFM3 at 32,000. On a physical GB10 the existing engine in
+image `6f9dd249e4ce` processed four concurrent 75k prompts with MTP and
+passed a screenshot check. The isolated run took 161 seconds and long
+prefills delayed decode. The worker rollback tag is
+`ezlocalai:rollback-before-shared-slots-20261216`. The changed worker image
+had not yet been deployed, and four full contexts were not tested.
+See `tests/fixtures/qwen4_shared_mtp_20261216_validation.json`.
+
 ## llama.cpp v1.2.0 and long-context Qwen4 inference (2026-12-16)
 
 Pinned the management tool, Dockerfiles and Compose builds to

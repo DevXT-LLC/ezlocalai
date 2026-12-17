@@ -69,7 +69,11 @@ LlmCatalog parse_llm_catalog(const LlmCatalogSettings &settings) {
         if (realtime_audio_model(source) && (config.context > lfm3_context_limit)) config.context = lfm3_context_limit;
         if (realtime_audio_model(source) && config.context <= 0) config.context = lfm3_context_limit;
         if (realtime_audio_model(source) && config.parallel == 0) config.parallel = 1;
-        int64_t instances=1;if(config.speculative_type!="none"){instances=std::max<int64_t>(1,config.parallel);config.parallel=1;}
+        int64_t instances = 1;
+        if (llm_requires_single_slot(source, config.parallel, config.speculative_type != "none")) {
+            instances = std::max<int64_t>(1, config.parallel);
+            config.parallel = 1;
+        }
         if(settings.gpu_count>1 && (catalog.available.size()>1 || instances>1)) {
             if(config.main_gpu < -128 || config.main_gpu >= 128)throw LlmCatalogError("IndexError","list assignment index out of range");
             config.tensor_split=std::array<double,128>{};(*config.tensor_split)[config.main_gpu<0 ? config.main_gpu+128 : config.main_gpu]=1;
