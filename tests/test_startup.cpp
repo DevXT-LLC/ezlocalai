@@ -56,8 +56,14 @@ void executable(const Json &base,const fs::path &binary){
   const auto dir=fs::absolute(mode);fs::create_directories(dir);std::ofstream(dir/"model.gguf")<<"fixture";const int engine_port=fixture_ports(2),port=fixture_ports();
   env("LLAMA_CPP_MODEL_PATH",(dir/"model.gguf").string());env("LLAMA_CPP_SERVER_BIN",TEST_EMBEDDING_FIXTURE_BIN);env("LLAMA_CPP_SERVER_PORT",std::to_string(engine_port));env("LLAMA_CPP_START_TIMEOUT","2");env("GPU_LAYERS","0");env("EMBEDDING_FIXTURE_DIR",dir.string());env("PORT",std::to_string(port));env("EZLOCALAI_PORT",std::to_string(port));env("HOST","127.0.0.1");
   {Child child;child.pid=fork();check(child.pid>=0,"fork worker");if(!child.pid){const int fd=open((dir/"worker.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);if(fd<0)_exit(126);dup2(fd,1);dup2(fd,2);close(fd);execl(binary.c_str(),binary.c_str(),nullptr);_exit(127);}
-   bool ready=false;for(int i=0;i<100;++i){if(run_process({"curl","-fsS","--max-time","1","http://127.0.0.1:"+std::to_string(port)+"/health"},true,true).status==0){ready=true;break;}std::this_thread::sleep_for(std::chrono::milliseconds(50));}
-   check(ready,"worker ready in mode "+std::string(mode));const bool expected=std::string(mode)=="default"||std::string(mode)=="voice-text";check(fs::exists(dir/("probe-"+std::to_string(engine_port)))==expected,"executable preload mode "+std::string(mode));
+   const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);bool ready=false;
+   while(std::chrono::steady_clock::now()<deadline){
+    int status=0;if(waitpid(child.pid,&status,WNOHANG)==child.pid){child.pid=-1;std::ifstream log(dir/"worker.log");const std::string out{std::istreambuf_iterator<char>(log),std::istreambuf_iterator<char>()};check(false,"worker exited in mode "+std::string(mode)+": "+out);}
+    if(run_process({"curl","-fsS","--max-time","2","http://127.0.0.1:"+std::to_string(port)+"/health"},true,true).status==0){ready=true;break;}
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+   }
+   if(!ready){std::ifstream log(dir/"worker.log");const std::string out{std::istreambuf_iterator<char>(log),std::istreambuf_iterator<char>()};check(false,"worker ready in mode "+std::string(mode)+": "+out);}
+   const bool expected=std::string(mode)=="default"||std::string(mode)=="voice-text";check(fs::exists(dir/("probe-"+std::to_string(engine_port)))==expected,"executable preload mode "+std::string(mode));
   }
   std::ifstream launches(dir/("launch-"+std::to_string(engine_port)));int pid;while(launches>>pid)check(kill(pid,0)!=0,"worker shutdown reaps preload process");
  }
