@@ -1,12 +1,15 @@
 #include "ezlocalai/tunnel_connection.hpp"
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <openssl/sha.h>
 #include "ezlocalai/http_deadline.hpp"
 #include "ezlocalai/http_cookies.hpp"
+#include "ezlocalai/http_socket.hpp"
 #include <arpa/inet.h>
 #include <array>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <poll.h>
 #include <random>
 #include <unistd.h>
@@ -84,30 +87,54 @@ bool tunnel_validate_upgrade(const std::string &headers, const std::string &key)
 }
 std::string websocket_client_masked_frame(unsigned char opcode, const std::string &payload) {
     std::array<unsigned char, 4> mask{};
-    std::random_device rd;
-    for (auto &byte : mask) {
-        byte = static_cast<unsigned char>(rd());
-    }
-    std::string frame;
-    frame.push_back(static_cast<char>(0x80U | (opcode & 0x0fU)));
-    const uint64_t len = payload.size();
-    if (len < 126) {
-        frame.push_back(static_cast<char>(0x80U | static_cast<unsigned char>(len)));
-    } else if (len <= 0xffff) {
-        frame.push_back(static_cast<char>(0x80U | 126U));
-        frame.push_back(static_cast<char>((len >> 8) & 0xff));
-        frame.push_back(static_cast<char>(len & 0xff));
-    } else {
-        frame.push_back(static_cast<char>(0x80U | 127U));
-        for (int shift = 56; shift >= 0; shift -= 8) {
-            frame.push_back(static_cast<char>((len >> shift) & 0xff));
+    if (RAND_bytes(mask.data(), static_cast<int>(mask.size())) != 1) {
+        std::random_device rd;
+        for (auto &byte : mask) {
+            byte = static_cast<unsigned char>(rd());
         }
     }
-    for (unsigned char byte : mask) {
-        frame.push_back(static_cast<char>(byte));
+    const uint64_t len = payload.size();
+    const size_t len_bytes = len < 126 ? 0 : (len <= 0xffff ? 2 : 8);
+    const size_t header_len = 2 + len_bytes + mask.size();
+    std::string frame(header_len + payload.size(), '\0');
+    char *out = frame.data();
+    size_t pos = 0;
+    out[pos++] = static_cast<char>(0x80U | (opcode & 0x0fU));
+    if (len < 126) {
+        out[pos++] = static_cast<char>(0x80U | static_cast<unsigned char>(len));
+    } else if (len <= 0xffff) {
+        out[pos++] = static_cast<char>(0x80U | 126U);
+        out[pos++] = static_cast<char>((len >> 8) & 0xff);
+        out[pos++] = static_cast<char>(len & 0xff);
+    } else {
+        out[pos++] = static_cast<char>(0x80U | 127U);
+        for (int shift = 56; shift >= 0; shift -= 8) {
+            out[pos++] = static_cast<char>((len >> shift) & 0xff);
+        }
     }
-    for (size_t i = 0; i < payload.size(); ++i) {
-        frame.push_back(static_cast<char>(static_cast<unsigned char>(payload[i]) ^ mask[i % mask.size()]));
+    std::memcpy(out + pos, mask.data(), mask.size());
+    pos += mask.size();
+
+    const char *src = payload.data();
+    char *dst = out + pos;
+    const size_t n = payload.size();
+    size_t i = 0;
+    if (n >= 8) {
+        std::array<unsigned char, 8> mask8{
+            mask[0], mask[1], mask[2], mask[3],
+            mask[0], mask[1], mask[2], mask[3]
+        };
+        uint64_t mask_word = 0;
+        std::memcpy(&mask_word, mask8.data(), sizeof(mask_word));
+        for (; i + 8 <= n; i += 8) {
+            uint64_t chunk = 0;
+            std::memcpy(&chunk, src + i, sizeof(chunk));
+            chunk ^= mask_word;
+            std::memcpy(dst + i, &chunk, sizeof(chunk));
+        }
+    }
+    for (; i < n; ++i) {
+        dst[i] = static_cast<char>(static_cast<unsigned char>(src[i]) ^ mask[i & 3U]);
     }
     return frame;
 }
@@ -249,6 +276,9 @@ public:
                 continue;
             }
             if (http_connect(fd_, item->ai_addr, item->ai_addrlen, connecting)) {
+                // Disable Nagle on the persistent WebSocket tunnel so small
+                // streaming token and audio frames are not delayed up to 40 ms.
+                http_socket::low_latency(fd_);
                 break;
             }
             close(fd_);
