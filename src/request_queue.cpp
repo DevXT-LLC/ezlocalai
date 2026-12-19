@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -28,6 +29,21 @@ struct Request {
     bool done = false;
     bool cancelled = false;
 };
+
+struct TerminalOlder {
+    // Min-heap comparator for std::push_heap / std::pop_heap: keep the oldest
+    // (smallest timestamp, then smallest sequence) at front().
+    bool operator()(const std::shared_ptr<Request> &a, const std::shared_ptr<Request> &b) const noexcept {
+        return a->timestamp > b->timestamp || (a->timestamp == b->timestamp && a->sequence > b->sequence);
+    }
+};
+
+void copy_cstr(char *dst, size_t dst_size, const std::string &src) noexcept {
+    if (!dst || !dst_size) return;
+    const size_t n = std::min(src.size(), dst_size - 1);
+    if (n > 0) std::memcpy(dst, src.data(), n);
+    dst[n] = '\0';
+}
 }
 
 struct ezl_queue {
@@ -55,6 +71,7 @@ struct ezl_queue {
     std::condition_variable changed;
     std::deque<std::shared_ptr<Request>> pending;
     std::unordered_map<std::string, std::shared_ptr<Request>> requests;
+    std::vector<std::shared_ptr<Request>> terminal_history;
 };
 
 namespace {
@@ -71,19 +88,16 @@ void notify_state(ezl_queue *queue) noexcept {
 constexpr size_t history_limit = 1000;
 
 void prune_history(ezl_queue *queue) {
-    while (queue->terminal_count > history_limit) {
-        auto oldest = queue->requests.end();
-        for (auto it = queue->requests.begin(); it != queue->requests.end(); ++it) {
-            if (!it->second->done) continue;
-            if (oldest == queue->requests.end()
-                || it->second->timestamp < oldest->second->timestamp
-                || (it->second->timestamp == oldest->second->timestamp
-                    && it->second->sequence < oldest->second->sequence)) oldest = it;
-        }
-        if (oldest == queue->requests.end()) break;
+    while (queue->terminal_count > history_limit && !queue->terminal_history.empty()) {
+        std::pop_heap(queue->terminal_history.begin(), queue->terminal_history.end(), TerminalOlder{});
+        auto oldest = std::move(queue->terminal_history.back());
+        queue->terminal_history.pop_back();
         // Existing waiters own a shared_ptr and can still collect the result.
-        queue->requests.erase(oldest);
-        --queue->terminal_count;
+        const auto it = queue->requests.find(oldest->id);
+        if (it != queue->requests.end()) {
+            queue->requests.erase(it);
+            --queue->terminal_count;
+        }
     }
 }
 
@@ -102,6 +116,9 @@ std::shared_ptr<Request> find_request(ezl_queue *queue, const char *id) {
 }
 
 void worker_main(ezl_queue *queue) {
+    // Reuse a per-worker result buffer across requests to avoid allocating,
+    // faulting, and zero-filling 4 MiB on every request.
+    std::vector<char> buffer;
     for (;;) {
         std::unique_lock<std::mutex> lock(queue->mutex);
         queue->changed.wait(lock, [&] {
@@ -123,20 +140,41 @@ void worker_main(ezl_queue *queue) {
         bool failed = false;
         if (!cancelled) {
             try {
-                std::vector<char> buffer(result_buffer_size(), '\0');
-                if (queue->processor) queue->processor(request->payload.c_str(), buffer.data(), buffer.size(), queue->user_data);
-                else std::snprintf(buffer.data(), buffer.size(), "%s", request->payload.c_str());
+                const size_t target_size = result_buffer_size();
+                if (buffer.size() != target_size) buffer.assign(target_size, '\0');
+                if (queue->processor) {
+                    queue->processor(request->payload.c_str(), buffer.data(), buffer.size(), queue->user_data);
+                } else {
+                    copy_cstr(buffer.data(), buffer.size(), request->payload);
+                }
                 buffer.back() = '\0';
-                result = buffer.data();
+                const size_t written = std::strlen(buffer.data());
+                result.assign(buffer.data(), written);
+                if (written > 0) std::memset(buffer.data(), 0, written);
             } catch (const std::bad_alloc &) {
                 failed = true;
                 error = "out of memory";
+                if (!buffer.empty()) {
+                    buffer.back() = '\0';
+                    const size_t dirty = std::strlen(buffer.data());
+                    if (dirty > 0) std::memset(buffer.data(), 0, dirty);
+                }
             } catch (const std::exception &exception) {
                 failed = true;
                 error = exception.what();
+                if (!buffer.empty()) {
+                    buffer.back() = '\0';
+                    const size_t dirty = std::strlen(buffer.data());
+                    if (dirty > 0) std::memset(buffer.data(), 0, dirty);
+                }
             } catch (...) {
                 failed = true;
                 error = "request processor failed";
+                if (!buffer.empty()) {
+                    buffer.back() = '\0';
+                    const size_t dirty = std::strlen(buffer.data());
+                    if (dirty > 0) std::memset(buffer.data(), 0, dirty);
+                }
             }
         }
 
@@ -156,6 +194,8 @@ void worker_main(ezl_queue *queue) {
         // Input may contain large images/audio. Status and result replay do not
         // need it once the callback has returned; clear() alone retains capacity.
         std::string{}.swap(request->payload);
+        queue->terminal_history.push_back(request);
+        std::push_heap(queue->terminal_history.begin(), queue->terminal_history.end(), TerminalOlder{});
         ++queue->terminal_count;
         prune_history(queue);
         --queue->processing;
@@ -172,6 +212,7 @@ ezl_queue *ezl_queue_create(size_t concurrency, size_t capacity) {
         auto queue = std::make_unique<ezl_queue>();
         queue->max_concurrent_requests = std::max(size_t{1}, concurrency);
         queue->max_queue_size = std::max(size_t{1}, capacity);
+        queue->terminal_history.reserve(history_limit + 16);
         return queue.release();
     } catch (...) { return nullptr; }
 }
@@ -269,7 +310,7 @@ int ezl_queue_enqueue_typed(ezl_queue *queue, const char *payload, const char *t
         queue->requests.emplace(request->id, request);
         try { queue->pending.push_back(request); }
         catch (...) { queue->requests.erase(request->id); throw; }
-        std::snprintf(out, size, "%s", request->id.c_str());
+        copy_cstr(out, size, request->id);
         ++queue->active;
         ++queue->total_queued;
         queue->changed.notify_all();
@@ -289,15 +330,18 @@ int ezl_queue_wait(ezl_queue *queue, const char *id, long timeout_ms, char *resu
     if (timeout_ms > 0) {
         if (!queue->changed.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return request->done; })) return ETIMEDOUT;
     } else queue->changed.wait(lock, [&] { return request->done; });
+    // Terminal request fields are immutable once done == true, and this waiter
+    // holds a shared_ptr, so copy result/error outside the queue mutex.
+    lock.unlock();
     if (request->status == EZL_REQUEST_FAILED) {
-        if (error && error_size) std::snprintf(error, error_size, "%s", request->error.c_str());
+        copy_cstr(error, error_size, request->error);
         return EIO;
     }
     if (request->status == EZL_REQUEST_CANCELLED) {
         if (error && error_size) std::snprintf(error, error_size, "request cancelled");
         return ECANCELED;
     }
-    if (result && result_size) std::snprintf(result, result_size, "%s", request->result.c_str());
+    copy_cstr(result, result_size, request->result);
     return 0;
 }
 
