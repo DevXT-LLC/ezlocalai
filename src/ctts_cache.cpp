@@ -33,8 +33,8 @@ std::string ascii_string(const std::string &v) { const auto encoded=Json(v).dump
 std::string dump(const Json &v,int indent=-1,int depth=0,bool sorted=false) {
     if(v.is_string()) return ascii_string(v.get<std::string>()); if(v.is_number_float()) return python_float_string(v.get<double>()); if(!v.is_structured()) return v.dump(); if(v.empty()) return v.is_object()?"{}":"[]";
     std::vector<std::pair<std::string,Json>> items; for(const auto &item:v.items()) items.push_back({item.key(),item.value()}); if(sorted && v.is_object()) std::sort(items.begin(),items.end(),[](const auto &a,const auto &b){return a.first<b.first;}); std::string out=v.is_object()?"{":"[";
-    for(size_t i=0;i<items.size();++i) { if(i) out+=indent<0?", ":","; if(indent>=0) out+='\n'+std::string((depth+1)*indent,' '); if(v.is_object()) out+=ascii_string(items[i].first)+": "; out+=dump(items[i].second,indent,depth+1,sorted); }
-    if(indent>=0) out+='\n'+std::string(depth*indent,' '); return out+(v.is_object()?"}":"]");
+    for(size_t i=0;i<items.size();++i) { if(i) out+=indent<0?", ":","; if(indent>=0) out+='\n'+std::string(static_cast<size_t>(depth+1)*static_cast<size_t>(indent),' '); if(v.is_object()) out+=ascii_string(items[i].first)+": "; out+=dump(items[i].second,indent,depth+1,sorted); }
+    if(indent>=0) out+='\n'+std::string(static_cast<size_t>(depth)*static_cast<size_t>(indent),' '); return out+(v.is_object()?"}":"]");
 }
 [[noreturn]] void os_error(const fs::path &p,int error=errno) { const auto category=error==ENOENT?"FileNotFoundError":error==EACCES?"PermissionError":error==EEXIST?"FileExistsError":error==ENOTDIR?"NotADirectoryError":error==EISDIR?"IsADirectoryError":"OSError"; throw TtsError(category,"[Errno "+std::to_string(error)+"] "+std::strerror(error)+": "+python_string_repr(p.string())); }
 void valid_path(const fs::path &p) { if(p.string().find('\0')!=std::string::npos) throw TtsError("ValueError","embedded null byte"); }
