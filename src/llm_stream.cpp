@@ -106,7 +106,7 @@ bool LlmInferenceStream::next(std::string *chunk, const std::function<bool()> &d
             if (disconnected && disconnected()) { close(); return false; }
             *chunk = std::move(pending_.front()); pending_.pop_front(); return true;
         }
-        if (exhausted_) { close(); return false; }
+        if (exhausted_) { if (!defer_close_) close(); return false; }
         std::string value;
         bool done = false, timed_out = false;
         std::optional<LlmResponseError> error;
@@ -133,7 +133,7 @@ bool LlmInferenceStream::next(std::string *chunk, const std::function<bool()> &d
             *chunk = normalizer_->keepalive(); return true;
         } else if (done) {
             exhausted_ = true;
-            if (error) { close(); return false; }
+            if (error) { if (!defer_close_) close(); return false; }
             if (!passthrough_) for (auto &item : normalizer_->finish()) pending_.push_back(std::move(item));
         }
     }

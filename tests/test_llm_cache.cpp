@@ -206,6 +206,10 @@ void native_policy_cases(const fs::path &root) {
     expect(b.effective.mib == "61440", "120 GiB auto remains within the 0.50 RAM fraction");
     ram = {24000, 32768, 8192}; b = budget();
     expect(b.effective.mib == "16384", "32 GiB workers use half-RAM ceiling while keeping margin");
+    expect(ezlocalai::resolve_llm_context_checkpoints(31232) == 12, "30.5 GiB worker scales default ctx-checkpoints to 12");
+    expect(ezlocalai::resolve_llm_context_checkpoints(49152) == ezlocalai::llm_default_context_checkpoints, "48 GiB worker keeps 32 ctx-checkpoints");
+    expect(ezlocalai::resolve_llm_context_checkpoints(131072) == ezlocalai::llm_default_context_checkpoints, "128 GiB worker keeps 32 ctx-checkpoints");
+    expect(ezlocalai::resolve_llm_context_checkpoints(std::nullopt) == ezlocalai::llm_default_context_checkpoints, "unknown RAM keeps 32 ctx-checkpoints");
     settings["LLM_PROMPT_CACHE_SWAP_MIB"] = "16384"; b = budget();
     expect(b.requested.mib == "36864" && b.effective.mib == "23552" && b.swap_allowance_mib == 7168, "opt-in swap uses only free capacity after its reserve");
     b = budget("4096");

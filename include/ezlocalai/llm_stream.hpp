@@ -59,13 +59,17 @@ public:
     // Relay producer chunks unchanged. Used for chunks that another worker
     // already normalized, such as a router fallback stream.
     void set_passthrough(bool value) { passthrough_ = value; }
+    // Defer close() / release callbacks on stream exhaustion so the HTTP writer
+    // can flush "data: [DONE]" and chunked EOF before post-turn work (e.g. SSD
+    // slot save) runs while still holding the slot lease.
+    void set_defer_close(bool value) { defer_close_ = value; }
 private:
     struct State;
     static void abort_state(const std::shared_ptr<State> &state);
     std::shared_ptr<State> state_;
     std::unique_ptr<LlmChatStreamNormalizer> normalizer_;
     std::deque<std::string> pending_;
-    bool exhausted_ = false, passthrough_ = false;
+    bool exhausted_ = false, passthrough_ = false, defer_close_ = false;
     double last_keepalive_ = 0;
 };
 

@@ -1,6 +1,7 @@
 #include "ezlocalai/omni_model.hpp"
 #include "ezlocalai/llm_cache.hpp"
 #include "ezlocalai/configuration.hpp"
+#include "ezlocalai/engine_revision.hpp"
 #include "ezlocalai/llm_slots.hpp"
 #include "ezlocalai/llm_startup.hpp"
 #include <algorithm>
@@ -219,7 +220,13 @@ PromptCacheBudget native_llm_prompt_cache_budget(const std::optional<std::string
         swap = std::stoll(effective.mib) - original;
         effective.reason += "; bounded existing swap allowance=" + std::to_string(swap) + " MiB";
     }
-    return {requested, effective, swap};
+    return {requested, effective, swap, ram.total_mib};
+}
+int resolve_llm_context_checkpoints(std::optional<int64_t> total_ram_mib) {
+    if (total_ram_mib && *total_ram_mib > 0 && *total_ram_mib < 49152) {
+        return 12;
+    }
+    return llm_default_context_checkpoints;
 }
 PromptCacheRam native_prompt_cache_ram() {
     std::ifstream input("/proc/meminfo");
