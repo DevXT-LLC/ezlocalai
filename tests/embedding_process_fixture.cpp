@@ -19,11 +19,13 @@ volatile std::sig_atomic_t stopped = 0;
 void stop(int) { stopped = 1; }
 int main(int argc, char **argv) {
     int port = 0, layers = 0, ubatch = 0, context = 0;
+    std::string slot_save_path;
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--port") port = std::atoi(argv[i + 1]);
         if (std::string(argv[i]) == "-ngl") layers = std::atoi(argv[i + 1]);
         if (std::string(argv[i]) == "-ub") ubatch = std::atoi(argv[i + 1]);
         if (std::string(argv[i]) == "-c") context = std::atoi(argv[i + 1]);
+        if (std::string(argv[i]) == "--slot-save-path") slot_save_path = argv[i + 1];
     }
     if (!port) return 2;
     const char *root = std::getenv("EMBEDDING_FIXTURE_DIR");
@@ -78,9 +80,69 @@ int main(int argc, char **argv) {
             const auto end = request.find("\r\n\r\n");
             if (end != std::string::npos) { const auto length = request.find("Content-Length: "); expected = end + 4 + (length == std::string::npos ? 0 : std::stoul(request.substr(length + 16))); }
         }
+        const auto body_start = request.find("\r\n\r\n");
+        if (request.find("POST /slots/") == 0) {
+            const std::string req_body = body_start != std::string::npos ? request.substr(body_start + 4) : "";
+            const auto line_end = request.find("\r\n");
+            const std::string req_line = line_end != std::string::npos ? request.substr(0, line_end) : request;
+            std::ofstream(directory / ("slots-" + suffix), std::ios::app) << req_line << ' ' << req_body << '\n';
+            std::string filename;
+            const auto fn_key = req_body.find("\"filename\":\"");
+            if (fn_key != std::string::npos) {
+                const auto fn_end = req_body.find('"', fn_key + 12);
+                if (fn_end != std::string::npos) filename = req_body.substr(fn_key + 12, fn_end - (fn_key + 12));
+            }
+            const bool is_save = req_line.find("action=save") != std::string::npos;
+            const bool is_restore = req_line.find("action=restore") != std::string::npos;
+            int status = 200;
+            std::string body = "{}";
+            if (is_save) {
+                if (const auto code = std::getenv("LLM_FIXTURE_SLOT_SAVE_STATUS")) status = std::atoi(code);
+                if (const auto custom = std::getenv("LLM_FIXTURE_SLOT_SAVE_BODY")) body = custom;
+                else if (status == 200) {
+                    if (slot_save_path.empty()) {
+                        status = 501;
+                        body = R"({"error":{"message":"slot save path is not set"}})";
+                    } else if (filename.empty() || filename.find('/') != std::string::npos || filename.find("..") != std::string::npos) {
+                        status = 400;
+                        body = R"({"error":{"message":"invalid filename"}})";
+                    } else {
+                        size_t nbytes = 2048;
+                        if (const auto sz = std::getenv("LLM_FIXTURE_SLOT_SAVE_BYTES")) nbytes = static_cast<size_t>(std::max(1, std::atoi(sz)));
+                        std::ofstream out(fs::path(slot_save_path) / filename, std::ios::binary | std::ios::trunc);
+                        out << std::string(nbytes, 'K');
+                        body = "{\"id_slot\":0,\"filename\":\"" + filename + "\",\"n_saved\":1024,\"n_written\":" + std::to_string(nbytes) + "}";
+                    }
+                }
+            } else if (is_restore) {
+                if (const auto code = std::getenv("LLM_FIXTURE_SLOT_RESTORE_STATUS")) status = std::atoi(code);
+                if (const auto custom = std::getenv("LLM_FIXTURE_SLOT_RESTORE_BODY")) body = custom;
+                else if (status == 200) {
+                    if (slot_save_path.empty()) {
+                        status = 501;
+                        body = R"({"error":{"message":"slot save path is not set"}})";
+                    } else if (filename.empty() || filename.find('/') != std::string::npos || filename.find("..") != std::string::npos
+                        || !fs::is_regular_file(fs::path(slot_save_path) / filename)) {
+                        status = 400;
+                        body = R"({"error":{"message":"failed to restore slot file"}})";
+                    } else {
+                        body = "{\"id_slot\":0,\"filename\":\"" + filename + "\",\"n_restored\":1024,\"n_read\":2048}";
+                    }
+                }
+            } else {
+                status = 400;
+                body = R"({"error":{"message":"unknown slot action"}})";
+            }
+            const std::string response = "HTTP/1.1 " + std::to_string(status) + " " + (status == 200 ? "OK" : "Error")
+                + "\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size())
+                + "\r\nConnection: close\r\n\r\n" + body;
+            size_t sent = 0;
+            while (sent < response.size()) { const auto count = send(peer, response.data() + sent, response.size() - sent, MSG_NOSIGNAL); if (count <= 0) break; sent += count; }
+            close(peer);
+            continue;
+        }
         const bool text = request.find("POST /v1/chat/completions ") == 0 || request.find("POST /v1/completions ") == 0;
         const bool health = request.find("POST /v1/embeddings ") != 0 && !text;
-        const auto body_start = request.find("\r\n\r\n");
         const bool startup = text && body_start != std::string::npos && request.substr(body_start + 4) == R"({"prompt":"Hi","max_tokens":1})";
         if (startup) {
             std::ofstream(directory / ("probe-" + suffix), std::ios::app) << request << '\n';
@@ -124,6 +186,22 @@ int main(int argc, char **argv) {
             : "{\"data\":[{\"embedding\":[" + suffix + "]}]}";
         int status = error ? 400 : 200;
         if (text && !startup) {
+            if (const auto pt = std::getenv("LLM_FIXTURE_CHAT_PROMPT_TOKENS")) {
+                const std::string tokens(pt);
+                if (request.find("\"stream\":true") != std::string::npos && std::getenv("LLM_FIXTURE_STREAM_SSE")) {
+                    const std::string sse =
+                        "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fixture\"},\"finish_reason\":null}]}\n\n"
+                        "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" + tokens + ",\"completion_tokens\":4,\"total_tokens\":" + tokens + "}}\n\n"
+                        "data: [DONE]\n\n";
+                    const std::string sse_resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: "
+                        + std::to_string(sse.size()) + "\r\nConnection: close\r\n\r\n" + sse;
+                    size_t sent = 0;
+                    while (sent < sse_resp.size()) { const auto count = send(peer, sse_resp.data() + sent, sse_resp.size() - sent, MSG_NOSIGNAL); if (count <= 0) break; sent += count; }
+                    close(peer);
+                    continue;
+                }
+                body = "{\"choices\":[{\"message\":{\"content\":\"fixture\"}}],\"usage\":{\"prompt_tokens\":" + tokens + ",\"completion_tokens\":4,\"total_tokens\":" + tokens + "}}";
+            }
             if (const auto result = std::getenv("LLM_FIXTURE_INFERENCE_RESULT")) body = result;
             if (const auto path = std::getenv("LLM_FIXTURE_INFERENCE_FILE")) {
                 std::ifstream input(path, std::ios::binary);

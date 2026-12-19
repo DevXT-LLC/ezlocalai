@@ -10278,6 +10278,7 @@ LlamaCppInferenceBackend::LlamaCppInferenceBackend(std::string default_model, st
         [this](size_t slot) { return load_embedding_instance(slot); },
         [this](EmbeddingPool::Handle handle) { destroy_embedding_instance(handle); }, embedding_keep_loaded,
         [this](const EmbeddingPool::Snapshot &pool) { register_embedding_resources(pool); });
+    slot_disk_cache_ = LlmSlotDiskCache::from_environment();
     publish_observation_locked();
 }
 
@@ -10709,11 +10710,28 @@ bool LlamaCppInferenceBackend::load_server_once_locked(Server *server, std::stri
             if (!extra_has_any({"--override-tensor", "-ot"})) args.insert(args.end(), {"-ot", "per_layer_token_embd=CPU"});
         }
         std::string kv_cache_type;
+        bool slot_save_path_active = false;
         if (!server->embedding_mode) {
             const auto profile = gpu_inference_profile(native_llm_batch_probes(), llm_catalog_.configs.at(server->model_id).main_gpu);
             const auto environment = native_llm_cache_environment();
             kv_cache_type = configured_llm_kv_cache_type(profile.family, environment, llm_catalog_.source(server->model_id));
             if (!extra_has_any({"--cache-ram", "-cram"})) args.insert(args.end(), {"--cache-ram", effective_cache.mib});
+            if (slot_disk_cache_ && slot_disk_cache_->enabled()) {
+                if (!extra_has_any({"--slot-save-path"})) {
+                    args.insert(args.end(), {"--slot-save-path", slot_disk_cache_->directory().string()});
+                    slot_save_path_active = true;
+                } else {
+                    for (size_t i = 0; i + 1 < extra_args.size(); ++i) {
+                        if (extra_args[i] == "--slot-save-path") {
+                            std::error_code path_ec;
+                            if (std::filesystem::weakly_canonical(extra_args[i + 1], path_ec)
+                                == std::filesystem::weakly_canonical(slot_disk_cache_->directory(), path_ec)) {
+                                slot_save_path_active = true;
+                            }
+                        }
+                    }
+                }
+            }
             if (!extra_has_any({"-ctk", "--cache-type-k"})) {
                 args.push_back("-ctk");
                 args.push_back(kv_cache_type);
@@ -10959,6 +10977,43 @@ bool LlamaCppInferenceBackend::load_server_once_locked(Server *server, std::stri
                     runtime.emplace_back("kv_cache_type", '"' + json_escape(kv_cache_type) + '"');
                     runtime.emplace_back("speculative_type", '"' + speculative_type + '"');
                     server->runtime_json = json_object_from_ordered_entries(runtime);
+                    const std::string slot_model_id = llm_catalog_.source(server->model_id).empty()
+                        ? server->model_id
+                        : llm_catalog_.source(server->model_id);
+                    std::string slot_quant = worker_model_file_quant(server->model_path);
+                    if (slot_quant.empty()) {
+                        const auto &cfg_quant = llm_catalog_.configs.at(server->model_id).quant;
+                        slot_quant = cfg_quant ? *cfg_quant : trim(ezl_getenv_default("QUANT_TYPE"));
+                    }
+                    int64_t effective_ram_mib = 0;
+                    try { effective_ram_mib = std::max<int64_t>(0, std::stoll(effective_cache.mib)); }
+                    catch (...) { effective_ram_mib = 0; }
+                    for (size_t i = 0; i + 1 < args.size(); ++i) {
+                        if (args[i] == "--cache-ram" || args[i] == "-cram") {
+                            int parsed_ram = 0;
+                            if (parse_strict_int_string(args[i + 1], &parsed_ram)) {
+                                effective_ram_mib = std::max<int64_t>(0, static_cast<int64_t>(parsed_ram));
+                            }
+                        }
+                    }
+                    server->slot_cache_model_id = slot_model_id;
+                    server->slot_cache_quant = slot_quant;
+                    server->slot_cache_kv_type = kv_cache_type;
+                    server->slot_cache_effective_ram_mib = effective_ram_mib;
+                    server->slot_cache_fingerprint = slot_cache_model_fingerprint(
+                        slot_model_id, slot_quant, server->context_size, kv_cache_type);
+                    server->slot_save_path_active = slot_save_path_active;
+                    if (slot_disk_cache_) {
+                        slot_disk_cache_->configure_ram_cache(
+                            server->slot_cache_fingerprint, effective_ram_mib, kv_cache_type);
+                        std::set<std::string> valid_fps;
+                        for (const auto &candidate : servers_) {
+                            if (!candidate.embedding_mode && !candidate.slot_cache_fingerprint.empty()) {
+                                valid_fps.insert(candidate.slot_cache_fingerprint);
+                            }
+                        }
+                        slot_disk_cache_->prune_stale_fingerprints(valid_fps);
+                    }
                 }
                 if (server->embedding_mode) {
                     server->embedding_device = selected_gpu_layers != 0 && embedding_cuda ? "cuda" : "cpu";
@@ -11034,6 +11089,94 @@ std::unique_ptr<RealtimeEngineLease> LlamaCppInferenceBackend::open_realtime(
     return lease;
 }
 
+void LlamaCppInferenceBackend::maybe_restore_slot_cache(const SlotCacheContext &ctx) {
+    if (!slot_disk_cache_ || !ctx.slot_save_path_active || ctx.prompt_cache_key.empty()) {
+        return;
+    }
+    const auto filename = slot_disk_cache_->lookup_restore_filename(
+        ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type, ctx.prompt_cache_key);
+    if (!filename) {
+        return;
+    }
+    std::lock_guard<std::mutex> io_lock(slot_io_mutex_);
+    const auto confirmed = slot_disk_cache_->lookup_restore_filename(
+        ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type, ctx.prompt_cache_key);
+    if (!confirmed) {
+        return;
+    }
+    try {
+        const std::string body = "{\"filename\":\"" + json_escape(*confirmed) + "\"}";
+        const HttpResponse resp = http_json_request(
+            "POST", ctx.url, "/slots/0?action=restore", api_key_, body,
+            slot_disk_cache_->timeout_seconds(), false);
+        if (!resp.transport_error && resp.status == 200) {
+            slot_disk_cache_->note_restore_success(
+                ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type, ctx.prompt_cache_key);
+        } else {
+            const bool should_log = slot_disk_cache_->note_restore_failure(
+                ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type, ctx.prompt_cache_key,
+                resp.status, resp.body);
+            if (should_log) {
+                std::cerr << "[SlotDiskCache] Slot restore failed for " << *confirmed
+                          << " (status=" << resp.status << "): " << resp.body.substr(0, 240)
+                          << "; evicted entry and proceeding with normal inference\n";
+            }
+        }
+    } catch (const std::exception &error) {
+        const bool should_log = slot_disk_cache_->note_restore_failure(
+            ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type, ctx.prompt_cache_key,
+            0, error.what());
+        if (should_log) {
+            std::cerr << "[SlotDiskCache] Slot restore exception for " << *confirmed
+                      << ": " << error.what() << "; evicted entry and proceeding with normal inference\n";
+        }
+    }
+}
+
+void LlamaCppInferenceBackend::maybe_save_slot_cache(const SlotCacheContext &ctx, int64_t prompt_tokens) {
+    if (!slot_disk_cache_ || ctx.prompt_cache_key.empty()) {
+        return;
+    }
+    const auto filename = slot_disk_cache_->record_completion_and_should_save(
+        ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type, ctx.prompt_cache_key, prompt_tokens);
+    if (!filename || !ctx.slot_save_path_active) {
+        return;
+    }
+    std::lock_guard<std::mutex> io_lock(slot_io_mutex_);
+    try {
+        const std::string body = "{\"filename\":\"" + json_escape(*filename) + "\"}";
+        const HttpResponse resp = http_json_request(
+            "POST", ctx.url, "/slots/0?action=save", api_key_, body,
+            slot_disk_cache_->timeout_seconds(), false);
+        if (!resp.transport_error && resp.status == 200) {
+            slot_disk_cache_->note_save_success(
+                ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type, ctx.prompt_cache_key, prompt_tokens);
+        } else {
+            const bool should_log = slot_disk_cache_->note_save_failure(
+                ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type,
+                resp.status, resp.body);
+            if (should_log) {
+                std::cerr << "[SlotDiskCache] Slot save failed for " << *filename
+                          << " (status=" << resp.status << "): " << resp.body.substr(0, 240)
+                          << "; applying per-model backoff/fail-open\n";
+            }
+        }
+    } catch (const std::exception &error) {
+        const bool should_log = slot_disk_cache_->note_save_failure(
+            ctx.model_id, ctx.quant, ctx.ctx_size, ctx.kv_cache_type,
+            0, error.what());
+        if (should_log) {
+            std::cerr << "[SlotDiskCache] Slot save exception for " << *filename
+                      << ": " << error.what() << "; applying per-model backoff/fail-open\n";
+        }
+    }
+}
+
+std::string LlamaCppInferenceBackend::slot_disk_cache_extra_json() const {
+    if (!slot_disk_cache_) return "";
+    return slot_disk_cache_->heartbeat_extra_json();
+}
+
 InferenceResult LlamaCppInferenceBackend::forward(const std::string &path, const std::string &request_body, const std::string &replica,
     bool model_profile, std::optional<int64_t> context) {
     const bool embedding_request = path == "/v1/embeddings";
@@ -11051,6 +11194,7 @@ InferenceResult LlamaCppInferenceBackend::forward(const std::string &path, const
         std::string source_model;
         std::string speculative_type;
         bool single_slot = true;
+        SlotCacheContext slot_ctx;
         {
             std::unique_lock<std::mutex> transition(llm_transition_mutex_, std::defer_lock);
             if (!embedding_request) transition.lock();
@@ -11101,17 +11245,50 @@ InferenceResult LlamaCppInferenceBackend::forward(const std::string &path, const
             server->last_used = resources_->current_time();
             if (!embedding_request) active_llm_ = server->model_id;
             url = server->url;
+            if (path == "/v1/chat/completions" && !embedding_request) {
+                const auto raw_key = json_object_field(engine_body, "prompt_cache_key", "");
+                if (raw_key.size() > 2 && raw_key.front() == '"') {
+                    slot_ctx.prompt_cache_key = slot_cache_trim_key(parse_json_string_at(raw_key, 0));
+                }
+                if (!slot_ctx.prompt_cache_key.empty()) {
+                    slot_ctx.url = server->url;
+                    slot_ctx.model_id = server->slot_cache_model_id.empty()
+                        ? (source_model.empty() ? server->model_id : source_model)
+                        : server->slot_cache_model_id;
+                    slot_ctx.quant = server->slot_cache_quant;
+                    slot_ctx.ctx_size = server->context_size;
+                    slot_ctx.kv_cache_type = server->slot_cache_kv_type;
+                    slot_ctx.slot_save_path_active = server->slot_save_path_active && server->owns_process;
+                }
+            }
         }
+
+        maybe_restore_slot_cache(slot_ctx);
 
         if (lazy_chat) {
             auto stream = std::make_shared<LlmInferenceStream>(source_model, speculative_type, xllamacpp_reference_version,
-                single_slot, [this, server, url, path, engine_body](const auto &emit, const auto &interrupt) {
+                single_slot, [this, server, url, path, engine_body, slot_ctx](const auto &emit, const auto &interrupt) {
                     bool delivered = false, failed = false;
+                    int64_t observed_prompt_tokens = 0;
+                    auto interrupted = std::make_shared<std::atomic<bool>>(false);
+                    auto tracked_interrupt = [&](std::function<void()> fn) {
+                        interrupt([interrupted, fn = std::move(fn)]() {
+                            interrupted->store(true);
+                            if (fn) fn();
+                        });
+                    };
                     produce_local_chat_stream(url, path, api_key_, engine_body, [&](const std::string &value) {
                         failed |= llm_response_error(value, true).has_value();
+                        if (!slot_ctx.prompt_cache_key.empty()) {
+                            const int64_t chunk_tokens = extract_slot_cache_prompt_tokens(value);
+                            if (chunk_tokens > observed_prompt_tokens) observed_prompt_tokens = chunk_tokens;
+                        }
                         const bool stop = emit(value); delivered |= !stop; return stop;
-                    }, interrupt);
+                    }, tracked_interrupt);
                     if (delivered && !failed) {
+                        if (!interrupted->load()) {
+                            maybe_save_slot_cache(slot_ctx, observed_prompt_tokens);
+                        }
                         std::lock_guard<std::mutex> lock(mutex_);
                         if (!server->llm_loaded) note_llm_loaded_locked(server);
                     }
@@ -11135,6 +11312,9 @@ InferenceResult LlamaCppInferenceBackend::forward(const std::string &path, const
                     !llm_output_falsey(json_object_field(request_body, "stream", "false")));
             } else outcome.failure = llm_response_error(response.body, lazy_chat);
             outcome.lazy_chat_stream = lazy_chat && outcome.failure.has_value();
+        }
+        if (!embedding_request && response.status >= 200 && response.status < 300 && !outcome.failure && !slot_ctx.prompt_cache_key.empty()) {
+            maybe_save_slot_cache(slot_ctx, extract_slot_cache_prompt_tokens(response.body));
         }
         bool retry_request = false;
         {
@@ -11297,6 +11477,9 @@ std::string LlamaCppInferenceBackend::model_lifecycle_json() const {
         loaded.push_back(quoted(state_snapshot->catalog.source(server.model_id)));
         std::vector<std::pair<std::string, std::string>> fields{{"model", loaded.back()}, {"context", std::to_string(server.lifecycle_context)}};
         for (const auto &field : json_object_ordered_entries(fallback_model_json(server.runtime_json))) ordered_json_upsert(&fields, field);
+        if (slot_disk_cache_) {
+            for (const auto &field : json_object_ordered_entries(slot_disk_cache_->runtime_stats_json())) ordered_json_upsert(&fields, field);
+        }
         runtime.push_back(json_object_from_ordered_entries(fields));
     }
     for (const auto &summary : snapshot.summary) {
@@ -11791,6 +11974,9 @@ void LlamaCppInferenceBackend::stop_owned_server_locked(Server *server) {
     }
     server->started = false;
     server->llm_loaded = false;
+    if (!server->embedding_mode && slot_disk_cache_ && !server->slot_cache_fingerprint.empty()) {
+        slot_disk_cache_->clear_ram_cache(server->slot_cache_fingerprint);
+    }
     if (!server->embedding_mode) publish_llm_replica_locked(*server);
     server->embedding_loaded = false;
 }
@@ -12261,6 +12447,10 @@ std::string NativeServer::worker_state_json() const {
     // current policy, including revocation and failed media-policy probes.
     values["extra"] = merge_json_objects(values["extra"], env_true("EZLOCALAI_ROUTER_REQUEST_GZIP")
         ? R"({"http_request_encodings":["gzip"]})" : R"({"http_request_encodings":[]})");
+    const std::string slot_cache_extra = backend_ ? backend_->slot_disk_cache_extra_json() : std::string{};
+    if (!slot_cache_extra.empty()) {
+        values["extra"] = merge_json_objects(values["extra"], slot_cache_extra);
+    }
     std::vector<std::string> realtime_models;
     for (const auto &model : llm_catalog_.public_models()) if (realtime_audio_model(model)) realtime_models.push_back(model);
     if (!realtime_models.empty()) {

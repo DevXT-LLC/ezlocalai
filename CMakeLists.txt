@@ -148,6 +148,7 @@ add_library(ezlocalai_native
     src/llm_load.cpp
     src/llm_batch.cpp
     src/llm_cache.cpp
+    src/llm_slot_disk_cache.cpp
     src/llm_speculative.cpp
     src/llm_parameters.cpp
     src/llm_context.cpp
@@ -1011,6 +1012,13 @@ set_tests_properties(llm_cache_reference PROPERTIES TIMEOUT 45)
 # the package gate independent while retaining strict source verification above.
 add_test(NAME llm_cache_package COMMAND test_llm_cache --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
 set_tests_properties(llm_cache_package PROPERTIES TIMEOUT 45)
+
+add_executable(test_llm_slot_disk_cache tests/test_llm_slot_disk_cache.cpp)
+target_link_libraries(test_llm_slot_disk_cache PRIVATE ezlocalai_native nlohmann_json::nlohmann_json)
+target_compile_definitions(test_llm_slot_disk_cache PRIVATE TEST_EMBEDDING_FIXTURE_BIN="$<TARGET_FILE:test_embedding_fixture>")
+add_dependencies(test_llm_slot_disk_cache test_embedding_fixture)
+add_test(NAME llm_slot_disk_cache COMMAND test_llm_slot_disk_cache)
+set_tests_properties(llm_slot_disk_cache PROPERTIES TIMEOUT 60)
 
 add_executable(test_llm_speculative tests/test_llm_speculative.cpp)
 target_link_libraries(test_llm_speculative PRIVATE ezlocalai_native)
@@ -1880,6 +1888,7 @@ if(TARGET test_ltx_norm AND TARGET ezlocalai-tts)
         test_service_clients
         test_llm_residency
         test_llm_cache
+        test_llm_slot_disk_cache
         test_llm_input
         test_llm_headroom
         test_cuda_allocator

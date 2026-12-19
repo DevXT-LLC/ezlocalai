@@ -33,6 +33,7 @@
 #include "ezlocalai/resource_manager.hpp"
 #include "ezlocalai/model_lifecycle.hpp"
 #include "ezlocalai/llm_catalog.hpp"
+#include "ezlocalai/llm_slot_disk_cache.hpp"
 #include "ezlocalai/tts_routing.hpp"
 #include "ezlocalai/configuration.hpp"
 
@@ -105,6 +106,7 @@ public:
     // transition. Admission/handoff decisions retain loaded_models_json().
     virtual std::string observed_loaded_models_json() const { return loaded_models_json(); }
     virtual std::string model_lifecycle_json() const { return ""; }
+    virtual std::string slot_disk_cache_extra_json() const { return ""; }
     virtual std::shared_ptr<ResourceManager> resource_manager() const { return {}; }
     virtual int llm_context_size() const { return 0; }
     virtual std::optional<int64_t> llm_parallel_count() const { return std::nullopt; }
@@ -162,6 +164,7 @@ public:
     std::string loaded_models_json() const override;
     std::string observed_loaded_models_json() const override;
     std::string model_lifecycle_json() const override;
+    std::string slot_disk_cache_extra_json() const override;
     std::shared_ptr<ResourceManager> resource_manager() const override { return resources_; }
     int llm_context_size() const override;
     std::optional<int64_t> llm_parallel_count() const override;
@@ -215,6 +218,12 @@ private:
         double last_used = 0.0;
         std::string runtime_json = "{}";
         std::string output_tokens = "8192";
+        std::string slot_cache_model_id;
+        std::string slot_cache_quant;
+        std::string slot_cache_kv_type;
+        std::string slot_cache_fingerprint;
+        int64_t slot_cache_effective_ram_mib = 0;
+        bool slot_save_path_active = false;
     };
 
     struct Observation {
@@ -256,8 +265,22 @@ private:
     size_t llm_server_count_ = 0;
     size_t embedding_server_begin_ = 0;
     mutable std::mutex mutex_;
+    std::shared_ptr<LlmSlotDiskCache> slot_disk_cache_;
+    std::mutex slot_io_mutex_;
     std::vector<std::pair<std::weak_ptr<void>, std::function<void()>>> streams_;
     std::unordered_map<std::string, bool> vision_model_cache_;
+
+    struct SlotCacheContext {
+        std::string url;
+        std::string model_id;
+        std::string quant;
+        int64_t ctx_size = 0;
+        std::string kv_cache_type;
+        std::string prompt_cache_key;
+        bool slot_save_path_active = false;
+    };
+    void maybe_restore_slot_cache(const SlotCacheContext &ctx);
+    void maybe_save_slot_cache(const SlotCacheContext &ctx, int64_t prompt_tokens);
 
     Server *select_server_locked(const std::string &request_body, bool embedding_request, const std::string &replica);
     bool ensure_server_locked(Server *server, std::string *error_out, std::optional<int64_t> requested_context = {});
