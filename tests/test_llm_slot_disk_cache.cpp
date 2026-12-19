@@ -171,6 +171,7 @@ void test_config_parsing(const fs::path &root) {
         expect(cfg.disk_margin_mib == 8192, "default disk_margin_mib is 8192");
         expect(cfg.min_tokens == 4096, "default min_tokens is 4096");
         expect(cfg.always_spill_tokens == 16384, "default always_spill_tokens is 16384");
+        expect(cfg.delta_tokens == 8192, "default delta_tokens is 8192");
     }
     {
         const auto cfg = ezlocalai::resolve_llm_slot_disk_cache_config(make_env({{"MODELS_PATH", "/app/models"}}));
@@ -204,6 +205,7 @@ void test_config_parsing(const fs::path &root) {
             {"LLM_SLOT_CACHE_DISK_MARGIN_MIB", "4096"},
             {"LLM_SLOT_CACHE_MIN_TOKENS", "2048"},
             {"LLM_SLOT_CACHE_ALWAYS_SPILL_TOKENS", "8192"},
+            {"LLM_SLOT_CACHE_DELTA_TOKENS", "4096"},
             {"LLM_SLOT_CACHE_TIMEOUT_SECONDS", "999"},
         }));
         expect(cfg.enabled, "custom config enabled");
@@ -211,6 +213,7 @@ void test_config_parsing(const fs::path &root) {
         expect(cfg.disk_margin_mib == 4096, "custom disk_margin_mib");
         expect(cfg.min_tokens == 2048, "custom min_tokens");
         expect(cfg.always_spill_tokens == 8192, "custom always_spill_tokens");
+        expect(cfg.delta_tokens == 4096, "custom delta_tokens");
         expect(cfg.timeout_seconds == 120, "timeout clamped to 120s");
     }
     {
@@ -219,10 +222,11 @@ void test_config_parsing(const fs::path &root) {
             {"LLM_SLOT_CACHE_MAX_MIB", "not-a-number"},
             {"LLM_SLOT_CACHE_DISK_MARGIN_MIB", "-50"},
             {"LLM_SLOT_CACHE_MIN_TOKENS", "-1"},
+            {"LLM_SLOT_CACHE_DELTA_TOKENS", "-5"},
             {"LLM_SLOT_CACHE_TIMEOUT_SECONDS", "0"},
         }));
         expect(cfg.enabled && cfg.configured_max_mib == 32768, "invalid max_mib falls back to 32768");
-        expect(cfg.disk_margin_mib == 0 && cfg.min_tokens == 0, "negative thresholds clamp to 0");
+        expect(cfg.disk_margin_mib == 0 && cfg.min_tokens == 0 && cfg.delta_tokens == 0, "negative thresholds clamp to 0");
         expect(cfg.timeout_seconds == 1, "timeout clamps to min 1s");
     }
 
@@ -526,6 +530,138 @@ void test_ram_hot_fast_path_and_spill_policy(const fs::path &root) {
         "zero RAM cache spills prompts >= min_tokens");
 }
 
+void test_delta_token_spill_throttle(const fs::path &root) {
+    constexpr uint64_t MiB = 1024ULL * 1024ULL;
+    ezlocalai::LlmSlotDiskCacheConfig cfg;
+    cfg.enabled = true;
+    cfg.directory = root / "delta-throttle";
+    cfg.configured_max_mib = 1024;
+    cfg.disk_margin_mib = 0;
+    cfg.min_tokens = 4096;
+    cfg.always_spill_tokens = 16384;
+    cfg.delta_tokens = 8192;
+
+    int64_t now = 15000;
+    ezlocalai::LlmSlotDiskCache cache(
+        cfg,
+        [](const fs::path &) { return ezlocalai::SlotDiskSpace{4096ULL * MiB, 8192ULL * MiB, true}; },
+        [&]() { return now; });
+
+    const std::string fp = ezlocalai::slot_cache_model_fingerprint("m", "Q4_K_XL", 65536, "q4_0");
+    cache.configure_ram_cache(fp, 65536, "q4_0");
+
+    // First turn >= 16384 saves immediately (unsaved key).
+    const auto fn1 = cache.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 20000);
+    expect(fn1.has_value(), "first turn >= always_spill_tokens saves to SSD");
+    write_bytes(cfg.directory / *fn1, 4096);
+    expect(cache.note_save_success("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 20000), "recorded initial 20k save");
+
+    // Subsequent turns below 20000 + 8192 skip redundant SSD writes at low RAM pressure.
+    now += 10;
+    expect(!cache.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 20000).has_value(),
+        "identical token count skips re-save");
+    now += 10;
+    expect(!cache.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 20500).has_value(),
+        "+500 token turn skips re-save");
+    now += 10;
+    expect(!cache.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 28191).has_value(),
+        "+8191 token turn (< delta_tokens=8192) still skips re-save");
+
+    // Reaching saved_prompt_tokens + delta_tokens (28192) triggers re-save!
+    now += 10;
+    const auto fn2 = cache.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 28192);
+    expect(fn2 && *fn2 == *fn1, "+8192 token turn triggers SSD re-save");
+    write_bytes(cfg.directory / *fn2, 4096);
+    expect(cache.note_save_success("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 28192), "recorded 28192 save");
+
+    // High RAM pressure (>= 0.70): fresh (< 60s) or unchanged token count still throttled;
+    // stale (> 60s) AND grown (> saved_prompt_tokens) spills to protect against imminent RAM eviction.
+    cache.configure_ram_cache(fp, 0, "q4_0"); // pressure == 1.0
+    now += 20;
+    expect(!cache.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 29000).has_value(),
+        "fresh saved key (age=20s <= 60s) skips re-save even under RAM pressure");
+    now += 45; // age = 65s > 60s
+    expect(!cache.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 28192).has_value(),
+        "stale saved key with unchanged prompt_tokens skips re-save");
+    expect(cache.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "agent-delta", 29000).has_value(),
+        "stale saved key (age > 60s) with grown prompt_tokens spills under RAM pressure");
+
+    // delta_tokens == 0 disables delta throttling.
+    cfg.directory = root / "delta-zero";
+    cfg.delta_tokens = 0;
+    ezlocalai::LlmSlotDiskCache unthrottled(
+        cfg,
+        [](const fs::path &) { return ezlocalai::SlotDiskSpace{4096ULL * MiB, 8192ULL * MiB, true}; },
+        [&]() { return now; });
+    unthrottled.configure_ram_cache(fp, 65536, "q4_0");
+    const auto ufn = unthrottled.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "k0", 20000);
+    expect(ufn.has_value(), "delta=0 first save");
+    write_bytes(cfg.directory / *ufn, 4096);
+    expect(unthrottled.note_save_success("m", "Q4_K_XL", 65536, "q4_0", "k0", 20000), "delta=0 note_save_success");
+    expect(unthrottled.record_completion_and_should_save("m", "Q4_K_XL", 65536, "q4_0", "k0", 20000).has_value(),
+        "delta=0 allows immediate re-save");
+}
+
+void test_hybrid_qwen4_kv_estimation(const fs::path &root) {
+    constexpr uint64_t MiB = 1024ULL * 1024ULL;
+    constexpr uint64_t KiB = 1024ULL;
+    const std::string qwen4 = "unsloth/Qwen4-35B-A3B-GGUF";
+
+    // Direct estimator checks: hybrid Qwen4-35B-A3B scales ~8/16/32/64 KiB/tok + 150 MiB base.
+    expect(ezlocalai::estimate_slot_ram_bytes(50000, "q4_0", 0, qwen4) == 150ULL * MiB + 50000ULL * 8ULL * KiB,
+        "Qwen4 q4_0 estimate = 150 MiB + 8 KiB/tok");
+    expect(ezlocalai::estimate_slot_ram_bytes(50000, "q8_0", 0, qwen4) == 150ULL * MiB + 50000ULL * 16ULL * KiB,
+        "Qwen4 q8_0 estimate = 150 MiB + 16 KiB/tok (~931 MiB, not 4.8 GiB)");
+    expect(ezlocalai::estimate_slot_ram_bytes(50000, "f16", 0, qwen4) == 150ULL * MiB + 50000ULL * 32ULL * KiB,
+        "Qwen4 f16 estimate = 150 MiB + 32 KiB/tok");
+    expect(ezlocalai::estimate_slot_ram_bytes(50000, "f32", 0, qwen4) == 150ULL * MiB + 50000ULL * 64ULL * KiB,
+        "Qwen4 f32 estimate = 150 MiB + 64 KiB/tok");
+    // Dense attention model retains 96 KiB/tok for q8_0.
+    expect(ezlocalai::estimate_slot_ram_bytes(50000, "q8_0", 0, "Qwen3-32B") == 50000ULL * 96ULL * KiB,
+        "dense model q8_0 retains 96 KiB/tok estimate");
+    // Observed bytes-per-token overrides initial heuristic without double-adding base bytes.
+    expect(ezlocalai::estimate_slot_ram_bytes(50000, "q8_0", 14000ULL, qwen4) == 50000ULL * 14000ULL,
+        "calibrated observed_bytes_per_token overrides initial hybrid heuristic");
+
+    // Realistic 12 GiB RAM worker (DevXT3090V) with Qwen4-35B-A3B q8_0:
+    // 6 concurrent 50K-token subagents consume ~5.45 GiB (< 50% of 12 GiB), so NONE are
+    // prematurely evicted from RAM-hot LRU and ZERO redundant SSD restores are triggered!
+    ezlocalai::LlmSlotDiskCacheConfig cfg;
+    cfg.enabled = true;
+    cfg.directory = root / "hybrid-qwen4";
+    cfg.configured_max_mib = 4096;
+    cfg.disk_margin_mib = 0;
+    cfg.min_tokens = 4096;
+    cfg.always_spill_tokens = 16384;
+    cfg.delta_tokens = 8192;
+
+    int64_t now = 18000;
+    ezlocalai::LlmSlotDiskCache cache(
+        cfg,
+        [](const fs::path &) { return ezlocalai::SlotDiskSpace{8192ULL * MiB, 16384ULL * MiB, true}; },
+        [&]() { return now; });
+
+    const std::string fp = ezlocalai::slot_cache_model_fingerprint(qwen4, "UD-Q4_K_XL", 230000, "q8_0");
+    cache.configure_ram_cache(fp, 12288, "q8_0", qwen4);
+
+    for (int i = 0; i < 6; ++i) {
+        now += 1;
+        const std::string key = "qwen4-subagent-" + std::to_string(i);
+        const auto fn = cache.record_completion_and_should_save(qwen4, "UD-Q4_K_XL", 230000, "q8_0", key, 50000);
+        expect(fn.has_value(), "50k prompt spills initial checkpoint to SSD");
+        write_bytes(cfg.directory / *fn, 4096);
+        expect(cache.note_save_success(qwen4, "UD-Q4_K_XL", 230000, "q8_0", key, 50000), "saved qwen4 checkpoint");
+    }
+    expect(cache.ram_pressure(fp) < 0.70, "6x 50K Qwen4 q8_0 subagents stay below 70% RAM pressure on 12 GiB");
+    for (int i = 0; i < 6; ++i) {
+        const std::string key = "qwen4-subagent-" + std::to_string(i);
+        expect(cache.is_ram_hot(fp, ezlocalai::slot_cache_key_digest(key)),
+            "Qwen4 subagent " + std::to_string(i) + " stays RAM-hot (no premature eviction)");
+        expect(!cache.lookup_restore_filename(qwen4, "UD-Q4_K_XL", 230000, "q8_0", key).has_value(),
+            "Qwen4 subagent " + std::to_string(i) + " skips redundant SSD restore");
+    }
+}
+
 void test_fail_open_backoff_and_warm_digest_bound(const fs::path &root) {
     constexpr uint64_t MiB = 1024ULL * 1024ULL;
     ezlocalai::LlmSlotDiskCacheConfig cfg;
@@ -576,10 +712,11 @@ void test_fail_open_backoff_and_warm_digest_bound(const fs::path &root) {
     expect(!fs::exists(cfg.directory / bad_fn), "corrupted .bin deleted on restore failure");
     expect(!cache.lookup_restore_filename("m-trans", "Q4", 65536, "q4_0", "corrupt-key").has_value(), "corrupted key evicted from index");
 
-    // 4. Warm prompt cache digests strictly bounded to 256 & zero raw keys
+    // 4. Warm prompt cache digests strictly bounded to 1024 & zero raw keys
+    expect(ezlocalai::LlmSlotDiskCache::kMaxWarmDigests == 1024, "kMaxWarmDigests bumped to 1024");
     const auto fp_many = ezlocalai::slot_cache_model_fingerprint("m-many", "Q4", 65536, "q4_0");
-    cache.configure_ram_cache(fp_many, 65536, "q4_0"); // big enough for 512 entries
-    for (int i = 0; i < 310; ++i) {
+    cache.configure_ram_cache(fp_many, 262144, "q4_0"); // big enough for 2048 entries
+    for (int i = 0; i < 1100; ++i) {
         now += 1;
         cache.record_completion_and_should_save("m-many", "Q4", 65536, "q4_0", "secret-raw-key-" + std::to_string(i), 500);
     }
@@ -587,18 +724,22 @@ void test_fail_open_backoff_and_warm_digest_bound(const fs::path &root) {
     expect(extra_str.find("secret-raw-key") == std::string::npos, "heartbeat extra never leaks raw prompt_cache_key");
     const auto extra_json = Json::parse(extra_str);
     const auto &digests = extra_json.at("warm_prompt_cache_digests");
-    expect(digests.is_array() && digests.size() == 256, "warm_prompt_cache_digests strictly capped at 256");
-    expect(digests[0].get<std::string>() == ezlocalai::slot_cache_key_digest("secret-raw-key-309"), "most recent key is first");
+    expect(digests.is_array() && digests.size() == 1024, "warm_prompt_cache_digests strictly capped at 1024");
+    expect(digests[0].get<std::string>() == ezlocalai::slot_cache_key_digest("secret-raw-key-1099"), "most recent key is first");
     for (const auto &d : digests) {
         expect(ezlocalai::is_valid_sha256_hex(d.get<std::string>()), "every warm digest is 64 lowercase hex");
     }
 
-    // 5. extract_slot_cache_prompt_tokens handles usage.prompt_tokens and timings fallback
+    // 5. extract_slot_cache_prompt_tokens SSE fast-path + usage.prompt_tokens + timings fallback
+    expect(ezlocalai::extract_slot_cache_prompt_tokens(R"({"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]})") == 0,
+        "SSE fast-path skips normal delta chunks without usage/timings");
+    expect(ezlocalai::extract_slot_cache_prompt_tokens("{truncated-without-usage-or-timings") == 0,
+        "SSE fast-path short-circuits before JSON parse when neither usage nor timings appears");
     expect(ezlocalai::extract_slot_cache_prompt_tokens(R"({"usage":{"prompt_tokens":12345,"completion_tokens":10}})") == 12345,
         "extracts usage.prompt_tokens");
     expect(ezlocalai::extract_slot_cache_prompt_tokens(R"({"timings":{"cache_n":10000,"prompt_n":2345}})") == 12345,
         "extracts timings.cache_n + timings.prompt_n");
-    expect(ezlocalai::extract_slot_cache_prompt_tokens("not json") == 0, "invalid JSON returns 0");
+    expect(ezlocalai::extract_slot_cache_prompt_tokens("not json with \"usage\"") == 0, "invalid JSON with usage still returns 0");
 }
 
 void reset_test_env() {
@@ -607,9 +748,11 @@ void reset_test_env() {
     }
     for (const char *var : {
         "LLM_SLOT_CACHE_DIR", "LLM_SLOT_CACHE_MAX_MIB", "LLM_SLOT_CACHE_DISK_MARGIN_MIB",
-        "LLM_SLOT_CACHE_MIN_TOKENS", "LLM_SLOT_CACHE_ALWAYS_SPILL_TOKENS", "LLM_SLOT_CACHE_TIMEOUT_SECONDS",
+        "LLM_SLOT_CACHE_MIN_TOKENS", "LLM_SLOT_CACHE_ALWAYS_SPILL_TOKENS", "LLM_SLOT_CACHE_DELTA_TOKENS",
+        "LLM_SLOT_CACHE_TIMEOUT_SECONDS", "N_PARALLEL",
         "LLAMA_CPP_EXTRA_ARGS", "LLM_FIXTURE_CHAT_PROMPT_TOKENS", "LLM_FIXTURE_STREAM_SSE",
         "LLM_FIXTURE_SLOT_SAVE_STATUS", "LLM_FIXTURE_SLOT_SAVE_BODY", "LLM_FIXTURE_SLOT_SAVE_BYTES",
+        "LLM_FIXTURE_SLOT_SAVE_DELAY_MS",
         "LLM_FIXTURE_SLOT_RESTORE_STATUS", "LLM_FIXTURE_SLOT_RESTORE_BODY",
         "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "EZLOCALAI_TEST_CUDA_FAIL"
     }) {
@@ -648,9 +791,11 @@ void test_end_to_end_backend_and_heartbeat(const fs::path &root) {
     const std::string expected_digest = ezlocalai::slot_cache_key_digest(key);
     const auto args_path = work / ("args-" + port_s);
     const auto slots_path = work / ("slots-" + port_s);
+    const auto tokens_path = work / ("tokens-" + port_s);
 
-    // Phase 1: Cold request saves to SSD; second RAM-hot request skips restore!
+    // Phase 1: Cold request saves to SSD; second RAM-hot request skips restore & delta-throttled re-save!
     {
+        std::ofstream(tokens_path, std::ios::trunc) << "20000\n";
         ezlocalai::LlamaCppInferenceBackend backend("ordinary");
         const auto r1 = backend.chat(R"({"messages":[{"role":"user","content":"hello"}],"prompt_cache_key":")" + key + R"("})");
         expect(r1.find("fixture") != std::string::npos, "e2e chat 1 succeeded");
@@ -663,20 +808,31 @@ void test_end_to_end_backend_and_heartbeat(const fs::path &root) {
         expect(count_substring(slots_log_1, "action=restore") == 0, "cold miss issues 0 restores");
         expect(count_substring(slots_log_1, "action=save") == 1, "long prompt (>= always_spill_tokens) issues 1 save");
 
-        // Second request with same key is RAM-hot -> MUST NOT call restore!
+        // Second request with same key (+500 tokens < delta=8192) is RAM-hot -> skips restore AND skips redundant re-save!
+        std::ofstream(tokens_path, std::ios::trunc) << "20500\n";
         const auto r2 = backend.chat(R"({"messages":[{"role":"user","content":"turn 2"}],"prompt_cache_key":")" + key + R"("})");
         expect(r2.find("fixture") != std::string::npos, "e2e chat 2 succeeded");
         const auto slots_log_2 = read_text(slots_path);
         expect(count_substring(slots_log_2, "action=restore") == 0, "RAM-hot turn 2 skips SSD restore");
+        expect(count_substring(slots_log_2, "action=save") == 1, "delta-token throttle skips redundant re-save (+500 < 8192)");
+
+        // Third request grows by +9000 tokens (>= delta=8192) -> triggers updated SSD checkpoint!
+        std::ofstream(tokens_path, std::ios::trunc) << "29000\n";
+        const auto r2b = backend.chat(R"({"messages":[{"role":"user","content":"turn 3"}],"prompt_cache_key":")" + key + R"("})");
+        expect(r2b.find("fixture") != std::string::npos, "e2e chat 3 succeeded");
+        const auto slots_log_2b = read_text(slots_path);
+        expect(count_substring(slots_log_2b, "action=restore") == 0, "RAM-hot turn 3 skips SSD restore");
+        expect(count_substring(slots_log_2b, "action=save") == 2, "growth >= delta_tokens triggers updated SSD save");
 
         // Check runtime lifecycle stats include live slot cache telemetry
         const auto life = Json::parse(backend.model_lifecycle_json());
         const auto &rt = life.at("loaded_llm_runtime").at(0);
         expect(rt.at("slot_disk_cache_enabled") == true, "runtime reports slot_disk_cache_enabled");
         expect(rt.at("slot_disk_cache_entries").get<int>() == 1, "runtime reports 1 entry");
-        expect(rt.at("slot_disk_cache_saves").get<int>() >= 1, "runtime reports saves >= 1");
+        expect(rt.at("slot_disk_cache_saves").get<int>() == 2, "runtime reports saves == 2");
 
         // Streaming chat with a new key saves cleanly after stream finishes!
+        std::ofstream(tokens_path, std::ios::trunc) << "20000\n";
         setenv("LLM_FIXTURE_STREAM_SSE", "1", 1);
         const std::string stream_key = "subagent-e2e-stream";
         auto stream_res = backend.lazy_text_result(
@@ -696,6 +852,7 @@ void test_end_to_end_backend_and_heartbeat(const fs::path &root) {
     // Verify SSD checkpoint recovery, automatic restore on first returning request, and heartbeat extra schema!
     {
         fs::remove(slots_path);
+        std::ofstream(tokens_path, std::ios::trunc) << "38000\n"; // +9000 over saved 29000 -> saves after restore
         HeartbeatCapture capture;
         setenv("ROUTER_URL", capture.url().c_str(), 1);
         setenv("ROUTER_API_KEY", "test-router-key", 1);
@@ -824,6 +981,187 @@ void test_end_to_end_backend_and_heartbeat(const fs::path &root) {
         expect(emb_args.find("--embedding\n") != std::string::npos, "embedding server launched in embedding mode");
         expect(emb_args.find("--slot-save-path") == std::string::npos, "embedding server omits --slot-save-path");
     }
+
+    // Phase 6: Multi-slot (parallel > 1) corruption guard skips --slot-save-path and /slots/0 save/restore,
+    // and clearly reports disabled reason in runtime and heartbeat metadata!
+    for (bool via_extra_args : {false, true}) {
+        reset_test_env();
+        const int p_multi = available_port();
+        const std::string p_multi_s = std::to_string(p_multi);
+        const fs::path multi_slot_dir = work / (via_extra_args ? "multi_extra_slot" : "multi_np_slot");
+        fs::create_directories(multi_slot_dir);
+        setenv("LLAMA_CPP_MODEL_PATH", model.c_str(), 1);
+        setenv("EMBEDDING_FIXTURE_DIR", work.c_str(), 1);
+        setenv("LLAMA_CPP_SERVER_PORT", p_multi_s.c_str(), 1);
+        setenv("LLAMA_CPP_CONTEXT", "65536", 1);
+        setenv("LLM_SPECULATIVE_TYPE", "none", 1);
+        setenv("LLM_SLOT_CACHE_DIR", multi_slot_dir.c_str(), 1);
+        setenv("LLM_SLOT_CACHE_MAX_MIB", "512", 1);
+        setenv("LLM_FIXTURE_CHAT_PROMPT_TOKENS", "24000", 1);
+        if (via_extra_args) {
+            setenv("LLAMA_CPP_EXTRA_ARGS", "-np 4", 1);
+        } else {
+            setenv("N_PARALLEL", "4", 1);
+        }
+
+        // Plant a pre-existing SSD entry to verify multi-slot mode NEVER restores from /slots/0 either!
+        {
+            ezlocalai::LlmSlotDiskCacheConfig seed_cfg;
+            seed_cfg.enabled = true;
+            seed_cfg.directory = multi_slot_dir;
+            seed_cfg.configured_max_mib = 512;
+            seed_cfg.disk_margin_mib = 0;
+            ezlocalai::LlmSlotDiskCache seed(seed_cfg);
+            const auto seed_fn = ezlocalai::slot_cache_filename("ordinary", "Q4_K_XL", 65536, "q4_0", "multi-key");
+            write_bytes(multi_slot_dir / seed_fn, 4096);
+            expect(seed.note_save_success("ordinary", "Q4_K_XL", 65536, "q4_0", "multi-key", 20000), "seeded multi-slot entry");
+        }
+
+        ezlocalai::LlamaCppInferenceBackend backend("ordinary");
+        // Even pre-load, heartbeat extra reports multi-slot disabled!
+        const auto pre_extra = Json::parse(backend.slot_disk_cache_extra_json());
+        expect(pre_extra.at("slot_disk_cache_enabled") == false && pre_extra.at("slot_disk_cache_max_mib") == 0,
+            "multi-slot pre-load heartbeat reports slot_disk_cache_enabled=false");
+        expect(pre_extra.at("slot_disk_cache_disabled_reason").get<std::string>().find("multi-slot") != std::string::npos
+            && pre_extra.at("slot_disk_cache_disabled_reason").get<std::string>().find("n_parallel=4") != std::string::npos,
+            "multi-slot pre-load heartbeat reports clear multi-slot reason");
+
+        expect(backend.chat(R"({"messages":[{"role":"user","content":"hello"}],"prompt_cache_key":"multi-key"})").find("fixture") != std::string::npos,
+            "multi-slot non-streaming chat succeeded");
+        setenv("LLM_FIXTURE_STREAM_SSE", "1", 1);
+        auto multi_stream = backend.lazy_text_result(
+            R"({"messages":[{"role":"user","content":"stream"}],"stream":true,"prompt_cache_key":"multi-stream-key"})",
+            "", true);
+        expect(multi_stream.stream != nullptr, "multi-slot streaming chat returned stream");
+        std::string chunk;
+        while (multi_stream.stream->next(&chunk)) {}
+        unsetenv("LLM_FIXTURE_STREAM_SSE");
+
+        const auto multi_args = read_text(work / ("args-" + p_multi_s));
+        expect(multi_args.find("--slot-save-path") == std::string::npos,
+            "multi-slot launch MUST NOT pass --slot-save-path");
+        expect(!fs::exists(work / ("slots-" + p_multi_s)),
+            "multi-slot mode MUST NEVER invoke /slots/0 save or restore");
+
+        const auto life = Json::parse(backend.model_lifecycle_json());
+        const auto &rt = life.at("loaded_llm_runtime").at(0);
+        expect(rt.at("slot_disk_cache_enabled") == false && rt.at("slot_disk_cache_max_mib") == 0,
+            "multi-slot runtime reports slot_disk_cache_enabled=false");
+        expect(rt.at("slot_disk_cache_disabled_reason").get<std::string>().find("multi-slot") != std::string::npos
+            && rt.at("slot_disk_cache_disabled_reason").get<std::string>().find("n_parallel=4") != std::string::npos,
+            "multi-slot runtime reports clear multi-slot reason");
+
+        const auto post_extra = Json::parse(backend.slot_disk_cache_extra_json());
+        expect(post_extra.at("slot_disk_cache_enabled") == false && post_extra.at("slot_disk_cache_entries") == 0,
+            "multi-slot heartbeat reports SSD disabled");
+        expect(post_extra.at("slot_disk_cache_disabled_reason").get<std::string>().find("n_parallel=4") != std::string::npos,
+            "multi-slot heartbeat reports n_parallel=4 reason");
+        // RAM-hot keys are STILL tracked and advertised for WorkerRouter routing!
+        const auto &multi_digests = post_extra.at("warm_prompt_cache_digests");
+        bool saw_multi_key = false;
+        const std::string multi_digest = ezlocalai::slot_cache_key_digest("multi-key");
+        for (const auto &d : multi_digests) {
+            if (d.get<std::string>() == multi_digest) saw_multi_key = true;
+        }
+        expect(saw_multi_key, "multi-slot mode still tracks RAM-hot warm digests for router affinity");
+    }
+
+    // Phase 7: Streaming completion flushes [DONE] + chunked EOF BEFORE running /slots/0?action=save
+    // while keeping the slot lease held until the SSD save finishes!
+    {
+        reset_test_env();
+        const int p_nb = available_port();
+        const std::string p_nb_s = std::to_string(p_nb);
+        const fs::path nb_slot_dir = work / "async_done_slot";
+        fs::create_directories(nb_slot_dir);
+        setenv("LLAMA_CPP_MODEL_PATH", model.c_str(), 1);
+        setenv("EMBEDDING_FIXTURE_DIR", work.c_str(), 1);
+        setenv("LLAMA_CPP_SERVER_PORT", p_nb_s.c_str(), 1);
+        setenv("LLAMA_CPP_CONTEXT", "65536", 1);
+        setenv("LLM_SLOT_CACHE_DIR", nb_slot_dir.c_str(), 1);
+        setenv("LLM_SLOT_CACHE_MAX_MIB", "512", 1);
+        setenv("LLM_SLOT_CACHE_MIN_TOKENS", "4096", 1);
+        setenv("LLM_SLOT_CACHE_ALWAYS_SPILL_TOKENS", "16384", 1);
+        setenv("LLM_FIXTURE_CHAT_PROMPT_TOKENS", "24000", 1);
+        setenv("LLM_FIXTURE_STREAM_SSE", "1", 1);
+        setenv("LLM_FIXTURE_SLOT_SAVE_DELAY_MS", "450", 1);
+        setenv("EZLOCALAI_API_KEY", "none", 1);
+        setenv("DEFAULT_MODEL", "ordinary", 1);
+        setenv("TTS_ENABLED", "false", 1);
+        setenv("STT_ENABLED", "false", 1);
+        setenv("EMBEDDING_ENABLED", "false", 1);
+        setenv("IMAGE_ENABLED", "false", 1);
+        setenv("VIDEO_ENABLED", "false", 1);
+        setenv("MUSIC_ENABLED", "false", 1);
+
+        auto backend = std::make_unique<ezlocalai::LlamaCppInferenceBackend>("ordinary");
+        auto *raw_backend = backend.get();
+        // Warm up the fixture llama-server before timing the streaming request.
+        expect(raw_backend->chat(R"({"messages":[{"role":"user","content":"warmup"}]})").find("fixture") != std::string::npos,
+            "warmup chat before non-blocking DONE test");
+
+        ezl_env_config config{};
+        ezl_load_config(&config);
+        config.max_concurrent_requests = 4;
+        config.request_timeout_ms = 15000;
+        ezlocalai::NativeServer server(config, std::move(backend));
+        const int http_port = available_port();
+        std::string err;
+        expect(server.start("127.0.0.1", http_port, &err), "NativeServer started for non-blocking DONE test: " + err);
+
+        const int client = socket(AF_INET, SOCK_STREAM, 0);
+        expect(client >= 0, "client socket");
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(static_cast<uint16_t>(http_port));
+        expect(connect(client, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0, "client connect");
+        timeval tv{5, 0};
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+        const std::string req_body = R"({"messages":[{"role":"user","content":"go"}],"stream":true,"disable_fallback":true,"prompt_cache_key":"async-done-key"})";
+        const std::string req = "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: "
+            + std::to_string(req_body.size()) + "\r\n\r\n" + req_body;
+        const auto start = std::chrono::steady_clock::now();
+        expect(send(client, req.data(), req.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(req.size()), "send stream request");
+
+        std::string wire;
+        char buf[4096];
+        while (wire.find("0\r\n\r\n") == std::string::npos) {
+            const auto n = recv(client, buf, sizeof(buf), 0);
+            expect(n > 0, "recv stream chunk before EOF: " + wire);
+            wire.append(buf, static_cast<size_t>(n));
+        }
+        const auto done_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        close(client);
+
+        expect(wire.find("data: [DONE]\n\n") != std::string::npos, "client received data: [DONE]");
+        expect(done_ms < 350, "client received [DONE] + chunked EOF BEFORE 450ms SSD slot save finished (took "
+            + std::to_string(done_ms) + "ms)");
+
+        // Immediately after [DONE], the slot lease MUST still be held while the 450ms SSD save is in progress!
+        const auto res_during = server.handle_request("GET", "/v1/resources", "", "").body;
+        expect(res_during.find("\"in_flight\":1") != std::string::npos,
+            "slot lease remains held during post-[DONE] SSD save: " + res_during);
+
+        // Wait for the post-[DONE] SSD save to finish and release the slot lease.
+        const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        bool released = false;
+        while (std::chrono::steady_clock::now() < wait_deadline) {
+            if (server.handle_request("GET", "/v1/resources", "", "").body.find("\"in_flight\":0") != std::string::npos) {
+                released = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        expect(released, "slot lease released after post-[DONE] SSD save completed");
+
+        const auto nb_extra = Json::parse(raw_backend->slot_disk_cache_extra_json());
+        expect(nb_extra.at("slot_disk_cache_entries").get<int>() == 1 && nb_extra.at("slot_disk_cache_saves").get<int>() == 1,
+            "post-[DONE] SSD save completed cleanly and recorded entry");
+        server.stop();
+    }
 }
 
 } // namespace
@@ -845,6 +1183,8 @@ int main() {
         test_hashing_and_invalidation(root);
         test_lru_eviction_and_restart_persistence(root);
         test_ram_hot_fast_path_and_spill_policy(root);
+        test_delta_token_spill_throttle(root);
+        test_hybrid_qwen4_kv_estimation(root);
         test_fail_open_backoff_and_warm_digest_bound(root);
         test_end_to_end_backend_and_heartbeat(root);
 

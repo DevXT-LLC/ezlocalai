@@ -97,6 +97,10 @@ int main(int argc, char **argv) {
             int status = 200;
             std::string body = "{}";
             if (is_save) {
+                if (const auto delay = std::getenv("LLM_FIXTURE_SLOT_SAVE_DELAY_MS")) {
+                    const int ms = std::atoi(delay);
+                    if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+                }
                 if (const auto code = std::getenv("LLM_FIXTURE_SLOT_SAVE_STATUS")) status = std::atoi(code);
                 if (const auto custom = std::getenv("LLM_FIXTURE_SLOT_SAVE_BODY")) body = custom;
                 else if (status == 200) {
@@ -186,8 +190,16 @@ int main(int argc, char **argv) {
             : "{\"data\":[{\"embedding\":[" + suffix + "]}]}";
         int status = error ? 400 : 200;
         if (text && !startup) {
-            if (const auto pt = std::getenv("LLM_FIXTURE_CHAT_PROMPT_TOKENS")) {
-                const std::string tokens(pt);
+            std::string tokens;
+            const fs::path tokens_file = directory / ("tokens-" + suffix);
+            if (fs::is_regular_file(tokens_file)) {
+                std::ifstream tin(tokens_file);
+                std::getline(tin, tokens);
+            }
+            if (tokens.empty()) {
+                if (const auto pt = std::getenv("LLM_FIXTURE_CHAT_PROMPT_TOKENS")) tokens = pt;
+            }
+            if (!tokens.empty()) {
                 if (request.find("\"stream\":true") != std::string::npos && std::getenv("LLM_FIXTURE_STREAM_SSE")) {
                     const std::string sse =
                         "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fixture\"},\"finish_reason\":null}]}\n\n"

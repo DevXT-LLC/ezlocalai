@@ -33,6 +33,7 @@ struct LlmSlotDiskCacheConfig {
     int64_t disk_margin_mib = 8192;
     int64_t min_tokens = 4096;
     int64_t always_spill_tokens = 16384;
+    int64_t delta_tokens = 8192;
     int timeout_seconds = 15;
 };
 
@@ -52,7 +53,7 @@ struct SlotDiskCacheTelemetry {
     size_t entries = 0;
     uint64_t hits = 0;
     uint64_t saves = 0;
-    // Top 256 most recent lowercase 64-hex sha256(trimmed prompt_cache_key) digests
+    // Top 1024 most recent lowercase 64-hex sha256(trimmed prompt_cache_key) digests
     // across RAM-hot and SSD-cached entries (strictly hashed, zero raw prompt/user text).
     std::vector<std::string> warm_prompt_cache_digests;
 };
@@ -87,12 +88,14 @@ int64_t extract_slot_cache_prompt_tokens(const std::string &json_body);
 uint64_t estimate_slot_ram_bytes(
     int64_t prompt_tokens,
     const std::string &kv_cache_type,
-    uint64_t observed_bytes_per_token = 0);
+    uint64_t observed_bytes_per_token = 0,
+    const std::string &model_id = "");
 
 class LlmSlotDiskCache {
 public:
-    static constexpr size_t kMaxWarmDigests = 256;
+    static constexpr size_t kMaxWarmDigests = 1024;
     static constexpr double kSpillPressureThreshold = 0.70;
+    static constexpr int64_t kStaleSpillAgeSeconds = 60;
 
     explicit LlmSlotDiskCache(
         LlmSlotDiskCacheConfig config,
@@ -114,7 +117,8 @@ public:
     void configure_ram_cache(
         const std::string &model_fingerprint,
         int64_t effective_ram_mib,
-        const std::string &kv_cache_type);
+        const std::string &kv_cache_type,
+        const std::string &model_id = "");
     void clear_ram_cache(const std::string &model_fingerprint = "");
 
     // Removes on-disk entries whose model_fingerprint is not in valid_fingerprints.
@@ -179,9 +183,9 @@ public:
     double ram_pressure(const std::string &model_fingerprint) const;
     bool is_model_suppressed(const std::string &model_fingerprint) const;
 
-    SlotDiskCacheTelemetry telemetry() const;
-    std::string heartbeat_extra_json() const;
-    std::string runtime_stats_json() const;
+    SlotDiskCacheTelemetry telemetry(bool include_ssd = true) const;
+    std::string heartbeat_extra_json(const std::string &disabled_override_reason = "") const;
+    std::string runtime_stats_json(const std::string &disabled_override_reason = "") const;
 
 private:
     struct SsdNode {
@@ -203,6 +207,7 @@ private:
         uint64_t used_bytes = 0;
         size_t max_entries = 0;
         std::string kv_cache_type = "q4_0";
+        std::string model_id;
         uint64_t observed_bytes_per_token = 0;
         std::list<RamNode> lru; // front = MRU, back = LRU
         std::unordered_map<std::string, std::list<RamNode>::iterator> index;
@@ -227,6 +232,7 @@ private:
         const std::string &model_fingerprint,
         const std::string &key_digest,
         const std::string &kv_cache_type,
+        const std::string &model_id,
         int64_t prompt_tokens,
         uint64_t known_bytes);
     bool is_model_suppressed_locked(const std::string &model_fingerprint, int64_t now) const;

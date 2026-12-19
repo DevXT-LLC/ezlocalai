@@ -224,6 +224,7 @@ private:
         std::string slot_cache_fingerprint;
         int64_t slot_cache_effective_ram_mib = 0;
         bool slot_save_path_active = false;
+        bool slot_cache_disabled_multi_slot = false;
     };
 
     struct Observation {
@@ -277,8 +278,10 @@ private:
         int64_t ctx_size = 0;
         std::string kv_cache_type;
         std::string prompt_cache_key;
+        bool single_slot = false;
         bool slot_save_path_active = false;
     };
+    std::optional<int64_t> slot_cache_multi_slot_parallel(const std::shared_ptr<const Observation> &snapshot) const;
     void maybe_restore_slot_cache(const SlotCacheContext &ctx);
     void maybe_save_slot_cache(const SlotCacheContext &ctx, int64_t prompt_tokens);
 

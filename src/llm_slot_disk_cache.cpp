@@ -1,5 +1,6 @@
 #include "ezlocalai/llm_slot_disk_cache.hpp"
 #include "ezlocalai/configuration.hpp"
+#include "ezlocalai/qwen4_model.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -58,6 +59,27 @@ int64_t bytes_to_used_mib(uint64_t bytes) {
 int64_t system_now_epoch() {
     return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+bool is_hybrid_recurrent_kv_model(const std::string &model_id) {
+    if (model_id.empty()) return false;
+    if (qwen4_35b_a3b(model_id)) return true;
+    std::string stripped = model_id;
+    const auto colon = stripped.find(':');
+    if (colon != std::string::npos) {
+        stripped = stripped.substr(0, colon);
+        if (qwen4_35b_a3b(stripped)) return true;
+    }
+    const std::string lower = ascii_lower(stripped);
+    return lower.find("qwen4-35b-a3b") != std::string::npos
+        || lower.find("qwen4_35b_a3b") != std::string::npos
+        || lower.find("qwen3.5-") != std::string::npos
+        || lower.find("jamba") != std::string::npos
+        || lower.find("bamba") != std::string::npos
+        || lower.find("mamba") != std::string::npos
+        || lower.find("nemotron-h") != std::string::npos
+        || lower.find("falcon-h1") != std::string::npos
+        || lower.find("granite-4.0-h") != std::string::npos;
 }
 
 } // namespace
@@ -205,6 +227,7 @@ LlmSlotDiskCacheConfig resolve_llm_slot_disk_cache_config(const LlmCacheEnvironm
     config.disk_margin_mib = parse_nonnegative_int(env("LLM_SLOT_CACHE_DISK_MARGIN_MIB", "8192"), 8192);
     config.min_tokens = parse_nonnegative_int(env("LLM_SLOT_CACHE_MIN_TOKENS", "4096"), 4096);
     config.always_spill_tokens = parse_nonnegative_int(env("LLM_SLOT_CACHE_ALWAYS_SPILL_TOKENS", "16384"), 16384);
+    config.delta_tokens = parse_nonnegative_int(env("LLM_SLOT_CACHE_DELTA_TOKENS", "8192"), 8192);
     const int64_t timeout = parse_nonnegative_int(env("LLM_SLOT_CACHE_TIMEOUT_SECONDS", "15"), 15);
     config.timeout_seconds = static_cast<int>(std::clamp<int64_t>(timeout, 1, 120));
     config.enabled = true;
@@ -223,6 +246,11 @@ SlotDiskSpace native_slot_disk_space(const fs::path &directory) {
 
 int64_t extract_slot_cache_prompt_tokens(const std::string &json_body) {
     if (json_body.empty()) return 0;
+    // Fast path: >99% of streamed SSE delta chunks contain neither "usage" nor "timings".
+    if (json_body.find("\"usage\"") == std::string::npos
+        && json_body.find("\"timings\"") == std::string::npos) {
+        return 0;
+    }
     try {
         const auto parsed = Json::parse(json_body);
         if (!parsed.is_object()) return 0;
@@ -255,27 +283,48 @@ int64_t extract_slot_cache_prompt_tokens(const std::string &json_body) {
 uint64_t estimate_slot_ram_bytes(
     int64_t prompt_tokens,
     const std::string &kv_cache_type,
-    uint64_t observed_bytes_per_token) {
+    uint64_t observed_bytes_per_token,
+    const std::string &model_id) {
     const uint64_t tokens = static_cast<uint64_t>(std::max<int64_t>(0, prompt_tokens));
+    const bool hybrid = is_hybrid_recurrent_kv_model(model_id);
     uint64_t bytes_per_token = observed_bytes_per_token;
+    uint64_t base_bytes = 0;
     if (bytes_per_token == 0) {
         const std::string lowered = ascii_lower(strip_config_value(kv_cache_type));
-        if (lowered == "f32") {
-            bytes_per_token = 393216ULL; // 384 KiB/tok
-        } else if (lowered == "f16") {
-            bytes_per_token = 196608ULL; // 192 KiB/tok
-        } else if (lowered == "q8_0") {
-            bytes_per_token = 98304ULL;  // 96 KiB/tok
+        if (hybrid) {
+            // Hybrid GDN/Mamba + sparse full-attention models (e.g., Qwen4-35B-A3B:
+            // fixed recurrent state ~150 MiB + ~12-16 KiB/tok attention KV at q8_0).
+            base_bytes = 150ULL * kBytesPerMiB;
+            if (lowered == "f32") {
+                bytes_per_token = 65536ULL; // 64 KiB/tok
+            } else if (lowered == "f16") {
+                bytes_per_token = 32768ULL; // 32 KiB/tok
+            } else if (lowered == "q8_0") {
+                bytes_per_token = 16384ULL; // 16 KiB/tok
+            } else {
+                bytes_per_token = 8192ULL;  // 8 KiB/tok (q4_0 / default)
+            }
         } else {
-            bytes_per_token = 49152ULL;  // 48 KiB/tok (q4_0 / default)
+            if (lowered == "f32") {
+                bytes_per_token = 393216ULL; // 384 KiB/tok
+            } else if (lowered == "f16") {
+                bytes_per_token = 196608ULL; // 192 KiB/tok
+            } else if (lowered == "q8_0") {
+                bytes_per_token = 98304ULL;  // 96 KiB/tok
+            } else {
+                bytes_per_token = 49152ULL;  // 48 KiB/tok (q4_0 / default)
+            }
         }
     }
     if (tokens == 0) {
-        return 64ULL * kBytesPerMiB;
+        return base_bytes > 0 ? base_bytes : (64ULL * kBytesPerMiB);
     }
-    const uint64_t estimated = tokens > (std::numeric_limits<uint64_t>::max() / bytes_per_token)
+    const uint64_t token_bytes = tokens > (std::numeric_limits<uint64_t>::max() / bytes_per_token)
         ? std::numeric_limits<uint64_t>::max()
         : tokens * bytes_per_token;
+    const uint64_t estimated = token_bytes > (std::numeric_limits<uint64_t>::max() - base_bytes)
+        ? std::numeric_limits<uint64_t>::max()
+        : (token_bytes + base_bytes);
     return std::max<uint64_t>(kBytesPerMiB, estimated);
 }
 
@@ -618,7 +667,8 @@ bool LlmSlotDiskCache::enforce_budget_locked(const std::string &protected_filena
 void LlmSlotDiskCache::configure_ram_cache(
     const std::string &model_fingerprint,
     int64_t effective_ram_mib,
-    const std::string &kv_cache_type) {
+    const std::string &kv_cache_type,
+    const std::string &model_id) {
     std::lock_guard<std::mutex> lock(mutex_);
     ModelRamState state;
     state.budget_mib = std::max<int64_t>(0, effective_ram_mib);
@@ -627,10 +677,14 @@ void LlmSlotDiskCache::configure_ram_cache(
         ? 0
         : static_cast<size_t>(std::max<int64_t>(1, state.budget_mib / 128));
     state.kv_cache_type = kv_cache_type.empty() ? "q4_0" : kv_cache_type;
-    // Preserve any previously observed bytes-per-token for this fingerprint if known.
+    state.model_id = model_id;
+    // Preserve any previously observed bytes-per-token and model_id for this fingerprint if known.
     const auto existing = ram_models_.find(model_fingerprint);
     if (existing != ram_models_.end()) {
         state.observed_bytes_per_token = existing->second.observed_bytes_per_token;
+        if (state.model_id.empty()) {
+            state.model_id = existing->second.model_id;
+        }
     }
     ram_models_[model_fingerprint] = std::move(state);
     // Reset transient backoff on server restart (keep nothing stale from previous process).
@@ -677,6 +731,7 @@ void LlmSlotDiskCache::mark_ram_hot_locked(
     const std::string &model_fingerprint,
     const std::string &key_digest,
     const std::string &kv_cache_type,
+    const std::string &model_id,
     int64_t prompt_tokens,
     uint64_t known_bytes) {
     if (model_fingerprint.empty() || key_digest.empty()) return;
@@ -684,11 +739,15 @@ void LlmSlotDiskCache::mark_ram_hot_locked(
     if (state.kv_cache_type.empty() && !kv_cache_type.empty()) {
         state.kv_cache_type = kv_cache_type;
     }
+    if (state.model_id.empty() && !model_id.empty()) {
+        state.model_id = model_id;
+    }
     if (state.budget_bytes == 0 || state.max_entries == 0) {
         return;
     }
 
-    uint64_t estimated = estimate_slot_ram_bytes(prompt_tokens, state.kv_cache_type, state.observed_bytes_per_token);
+    uint64_t estimated = estimate_slot_ram_bytes(
+        prompt_tokens, state.kv_cache_type, state.observed_bytes_per_token, state.model_id);
     if (known_bytes > 0) {
         estimated = std::max(estimated, known_bytes);
     }
@@ -812,7 +871,7 @@ void LlmSlotDiskCache::note_restore_success(
         save_index_locked();
     }
     ++hits_;
-    mark_ram_hot_locked(model_fp, key_digest, kv_cache_type, prompt_tokens, known_bytes);
+    mark_ram_hot_locked(model_fp, key_digest, kv_cache_type, model_id, prompt_tokens, known_bytes);
 }
 
 bool LlmSlotDiskCache::note_restore_failure(
@@ -862,20 +921,42 @@ std::optional<std::string> LlmSlotDiskCache::record_completion_and_should_save(
     std::lock_guard<std::mutex> lock(mutex_);
     uint64_t known_bytes = 0;
     const auto ssd_it = ssd_index_.find(filename);
-    if (ssd_it != ssd_index_.end()) {
+    const bool already_on_ssd = (ssd_it != ssd_index_.end() && ssd_it->second->entry.model_fingerprint == model_fp);
+    int64_t saved_prompt_tokens = 0;
+    int64_t saved_epoch = 0;
+    if (already_on_ssd) {
         known_bytes = ssd_it->second->entry.size_bytes;
+        saved_prompt_tokens = ssd_it->second->entry.prompt_tokens;
+        saved_epoch = ssd_it->second->entry.last_used_epoch;
     }
 
     // Always mark key RAM-hot (also updates warm_prompt_cache_digests).
-    mark_ram_hot_locked(model_fp, key_digest, kv_cache_type, prompt_tokens, known_bytes);
+    mark_ram_hot_locked(model_fp, key_digest, kv_cache_type, model_id, prompt_tokens, known_bytes);
 
     if (!config_.enabled) return std::nullopt;
     if (prompt_tokens < config_.min_tokens) return std::nullopt;
-    if (is_model_suppressed_locked(model_fp, now_epoch_locked())) return std::nullopt;
+    const int64_t now = now_epoch_locked();
+    if (is_model_suppressed_locked(model_fp, now)) return std::nullopt;
 
     const double pressure = ram_pressure_locked(model_fp);
     const bool should_spill = (pressure >= kSpillPressureThreshold) || (prompt_tokens >= config_.always_spill_tokens);
     if (!should_spill) return std::nullopt;
+
+    if (already_on_ssd && config_.delta_tokens > 0) {
+        // Avoid re-saving an already-persisted checkpoint on every turn >= always_spill_tokens
+        // until prompt_tokens grows by at least delta_tokens, or RAM pressure is high and the
+        // saved checkpoint is stale (> kStaleSpillAgeSeconds old with additional tokens).
+        const bool grew_enough = prompt_tokens >= saved_prompt_tokens
+            && (prompt_tokens - saved_prompt_tokens) >= config_.delta_tokens;
+        const int64_t saved_age = now >= saved_epoch ? (now - saved_epoch) : 0;
+        const bool stale_under_pressure = (pressure >= kSpillPressureThreshold)
+            && (prompt_tokens > saved_prompt_tokens)
+            && (saved_age > kStaleSpillAgeSeconds);
+        if (!grew_enough && !stale_under_pressure) {
+            return std::nullopt;
+        }
+    }
+
     if (!is_valid_slot_cache_filename(filename)) return std::nullopt;
     return filename;
 }
@@ -1000,18 +1081,19 @@ bool LlmSlotDiskCache::is_model_suppressed(const std::string &model_fingerprint)
     return is_model_suppressed_locked(model_fingerprint, now_epoch_locked());
 }
 
-SlotDiskCacheTelemetry LlmSlotDiskCache::telemetry() const {
+SlotDiskCacheTelemetry LlmSlotDiskCache::telemetry(bool include_ssd) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    const bool ssd_active = config_.enabled && include_ssd;
     SlotDiskCacheTelemetry out;
-    out.enabled = config_.enabled;
-    out.used_mib = config_.enabled ? bytes_to_used_mib(total_ssd_bytes_) : 0;
-    out.max_mib = config_.enabled ? config_.effective_max_mib : 0;
-    out.entries = config_.enabled ? ssd_lru_.size() : 0;
+    out.enabled = ssd_active;
+    out.used_mib = ssd_active ? bytes_to_used_mib(total_ssd_bytes_) : 0;
+    out.max_mib = ssd_active ? config_.effective_max_mib : 0;
+    out.entries = ssd_active ? ssd_lru_.size() : 0;
     out.hits = hits_;
     out.saves = saves_;
 
     // Deduplicate warm key_digests across RAM-hot and SSD-cached entries,
-    // ordered most-recently-used first, capped at kMaxWarmDigests (256).
+    // ordered most-recently-used first, capped at kMaxWarmDigests (1024).
     struct Candidate {
         std::string digest;
         int64_t last_used_epoch = 0;
@@ -1031,7 +1113,7 @@ SlotDiskCacheTelemetry LlmSlotDiskCache::telemetry() const {
             }
         }
     }
-    if (config_.enabled) {
+    if (ssd_active) {
         for (const auto &node : ssd_lru_) {
             if (!is_valid_sha256_hex(node.entry.key_digest)) continue;
             auto it = best.find(node.entry.key_digest);
@@ -1064,13 +1146,14 @@ SlotDiskCacheTelemetry LlmSlotDiskCache::telemetry() const {
     return out;
 }
 
-std::string LlmSlotDiskCache::heartbeat_extra_json() const {
-    const auto stats = telemetry();
+std::string LlmSlotDiskCache::heartbeat_extra_json(const std::string &disabled_override_reason) const {
+    const bool override_disabled = !disabled_override_reason.empty();
+    const auto stats = telemetry(!override_disabled);
     Json digests = Json::array();
     for (const auto &digest : stats.warm_prompt_cache_digests) {
         digests.push_back(digest);
     }
-    const Json payload{
+    Json payload{
         {"slot_disk_cache_enabled", stats.enabled},
         {"slot_disk_cache_mib", stats.used_mib},
         {"slot_disk_cache_max_mib", stats.max_mib},
@@ -1079,12 +1162,21 @@ std::string LlmSlotDiskCache::heartbeat_extra_json() const {
         {"slot_disk_cache_saves", stats.saves},
         {"warm_prompt_cache_digests", std::move(digests)},
     };
+    if (override_disabled) {
+        payload["slot_disk_cache_disabled_reason"] = disabled_override_reason;
+    } else if (!stats.enabled) {
+        const std::string reason = disable_reason();
+        if (!reason.empty()) {
+            payload["slot_disk_cache_disabled_reason"] = reason;
+        }
+    }
     return payload.dump();
 }
 
-std::string LlmSlotDiskCache::runtime_stats_json() const {
-    const auto stats = telemetry();
-    const Json payload{
+std::string LlmSlotDiskCache::runtime_stats_json(const std::string &disabled_override_reason) const {
+    const bool override_disabled = !disabled_override_reason.empty();
+    const auto stats = telemetry(!override_disabled);
+    Json payload{
         {"slot_disk_cache_enabled", stats.enabled},
         {"slot_disk_cache_mib", stats.used_mib},
         {"slot_disk_cache_max_mib", stats.max_mib},
@@ -1092,6 +1184,14 @@ std::string LlmSlotDiskCache::runtime_stats_json() const {
         {"slot_disk_cache_hits", stats.hits},
         {"slot_disk_cache_saves", stats.saves},
     };
+    if (override_disabled) {
+        payload["slot_disk_cache_disabled_reason"] = disabled_override_reason;
+    } else if (!stats.enabled) {
+        const std::string reason = disable_reason();
+        if (!reason.empty()) {
+            payload["slot_disk_cache_disabled_reason"] = reason;
+        }
+    }
     return payload.dump();
 }
 
