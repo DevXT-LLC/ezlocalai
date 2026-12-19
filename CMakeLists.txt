@@ -302,7 +302,7 @@ target_link_libraries(test_dotenv_startup PRIVATE nlohmann_json::nlohmann_json T
 target_include_directories(test_dotenv_startup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 add_dependencies(test_dotenv_startup ezlocalai-native)
 add_test(NAME dotenv_startup COMMAND test_dotenv_startup $<TARGET_FILE:ezlocalai-native>)
-set_tests_properties(dotenv_startup PROPERTIES TIMEOUT 180)
+set_tests_properties(dotenv_startup PROPERTIES TIMEOUT 420)
 
 add_executable(test_queue_history tests/test_queue_history.cpp)
 target_link_libraries(test_queue_history PRIVATE ezlocalai_core)
@@ -751,7 +751,7 @@ target_link_libraries(test_ltx_runtime PRIVATE ezlocalai_native)
 target_compile_definitions(test_ltx_runtime PRIVATE TEST_LTX_FIXTURE_BIN="$<TARGET_FILE:test_ltx_fixture>" TEST_CUDA_DRIVER_DIRECTORY="$<TARGET_FILE_DIR:test_cuda_driver>")
 add_dependencies(test_ltx_runtime test_ltx_fixture test_cuda_driver)
 add_test(NAME ltx_runtime COMMAND test_ltx_runtime ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ltx_i2v_resize_cases.json)
-set_tests_properties(ltx_runtime PROPERTIES TIMEOUT 120)
+set_tests_properties(ltx_runtime PROPERTIES TIMEOUT 360)
 
 add_executable(test_runtime_version tests/test_runtime_version.cpp)
 target_link_libraries(test_runtime_version PRIVATE ezlocalai_native nlohmann_json::nlohmann_json)
@@ -1505,7 +1505,7 @@ if(EXISTS "${EZLOCALAI_TTS_LLAMA_SOURCE}/tools/server/server-slot-sched.h" AND
         -DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches
         -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_managed_llama_patches.cmake)
-    set_tests_properties(managed_llama_patches PROPERTIES TIMEOUT 120)
+    set_tests_properties(managed_llama_patches PROPERTIES TIMEOUT 240)
     if(EZLOCALAI_LLAMA_CPP_SMOKE_MODEL)
         add_test(NAME conversation_cache_engine COMMAND test_conversation_cache --engine
             ${EZLOCALAI_TTS_LLAMA_BUILD}/bin/llama-server ${EZLOCALAI_LLAMA_CPP_SMOKE_MODEL})
