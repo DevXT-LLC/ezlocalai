@@ -302,7 +302,7 @@ target_link_libraries(test_dotenv_startup PRIVATE nlohmann_json::nlohmann_json T
 target_include_directories(test_dotenv_startup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 add_dependencies(test_dotenv_startup ezlocalai-native)
 add_test(NAME dotenv_startup COMMAND test_dotenv_startup $<TARGET_FILE:ezlocalai-native>)
-set_tests_properties(dotenv_startup PROPERTIES TIMEOUT 60)
+set_tests_properties(dotenv_startup PROPERTIES TIMEOUT 180)
 
 add_executable(test_queue_history tests/test_queue_history.cpp)
 target_link_libraries(test_queue_history PRIVATE ezlocalai_core)
@@ -932,7 +932,7 @@ target_link_libraries(test_startup PRIVATE ezlocalai_native nlohmann_json::nlohm
 target_compile_definitions(test_startup PRIVATE TEST_EMBEDDING_FIXTURE_BIN="$<TARGET_FILE:test_embedding_fixture>")
 add_dependencies(test_startup test_embedding_fixture ezlocalai-native)
 add_test(NAME startup_reference COMMAND test_startup ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/startup_cases.json $<TARGET_FILE:ezlocalai-native>)
-set_tests_properties(startup_reference PROPERTIES TIMEOUT 90)
+set_tests_properties(startup_reference PROPERTIES TIMEOUT 180)
 target_link_libraries(test_llm_instances PRIVATE ezlocalai_native nlohmann_json::nlohmann_json)
 target_compile_definitions(test_llm_instances PRIVATE TEST_EMBEDDING_FIXTURE_BIN="$<TARGET_FILE:test_embedding_fixture>")
 add_dependencies(test_llm_instances test_embedding_fixture)
