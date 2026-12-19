@@ -85,11 +85,13 @@ int main(int argc, char **argv) {
             }
             const auto url = "http://127.0.0.1:" + std::to_string(port);
             // dotenv_startup is the first CTest binary to exec ezlocalai-native,
-            // which dynamically loads ~4.3 GiB of CUDA/libtorch/cuBLAS/NCCL
-            // shared libraries. Allow 90s wall-clock headroom for cold HDD /
-            // BuildKit I/O contention, while failing fast if the child exits.
+            // which dynamically links ~4.1 GiB of CUDA/libtorch/cuBLAS/NCCL
+            // shared libraries. On HDD-backed BuildKit storage under concurrent
+            // build I/O, cold .init_array page faults can stall in disk wait
+            // (folio_wait_bit_common) for >90s before main() runs. Allow 240s
+            // wall-clock headroom while failing fast if the child exits.
             const auto started = std::chrono::steady_clock::now();
-            const auto deadline = started + std::chrono::seconds(90);
+            const auto deadline = started + std::chrono::seconds(240);
             bool ready = false;
             while (std::chrono::steady_clock::now() < deadline) {
                 int status = 0;
@@ -106,7 +108,15 @@ int main(int argc, char **argv) {
             }
             const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - started).count();
-            check(ready, "worker did not bind interpolated port within " + std::to_string(elapsed_ms) + "ms");
+            if (!ready) {
+                const auto proc_dir = fs::path("/proc") / std::to_string(worker.pid);
+                const auto wchan = read_tail(proc_dir / "wchan", 256);
+                const auto stat = read_tail(proc_dir / "stat", 256);
+                std::string detail = "worker did not bind interpolated port within " + std::to_string(elapsed_ms) + "ms";
+                if (!wchan.empty()) detail += " (wchan=" + wchan + ")";
+                if (!stat.empty()) detail += " (stat=" + stat + ")";
+                check(false, detail);
+            }
             auto denied = ezlocalai::run_process({"/usr/bin/curl", "-sS", "--max-time", "30", "-o", "/dev/null", "-w", "%{http_code}", url + "/v1/models"}, true, true);
             check(denied.status == 0 && denied.output == "401",
                 "dotenv API key not enforced (curl_status=" + std::to_string(denied.status) + ", http_code=" + denied.output + ")");
@@ -115,12 +125,12 @@ int main(int argc, char **argv) {
             check(Json::parse(result.output).at("model") == "final-model", "dotenv model profile/duplicate precedence not used");
         }
         { std::ofstream file(".env", std::ios::binary); file << "KEY=" << static_cast<char>(0xff) << "\n"; }
-        auto invalid = ezlocalai::run_process_to_files({binary.string(), "--help"}, "invalid.log", "", 60, true);
+        auto invalid = ezlocalai::run_process_to_files({binary.string(), "--help"}, "invalid.log", "", 180, true);
         const std::string diagnostic = read_tail("invalid.log");
         check(!invalid.timed_out && invalid.status != 0 && diagnostic.find("Failed to load .env") != std::string::npos,
             "invalid UTF-8 did not stop startup (timed_out=" + std::to_string(invalid.timed_out) + ", status=" + std::to_string(invalid.status) + ")");
         setenv("PYTHON_DOTENV_DISABLED", "true", 1);
-        auto disabled = ezlocalai::run_process_to_files({binary.string(), "--help"}, "disabled.log", "", 60, true);
+        auto disabled = ezlocalai::run_process_to_files({binary.string(), "--help"}, "disabled.log", "", 180, true);
         check(!disabled.timed_out && disabled.status == 0,
             "dotenv disable switch ignored at startup (timed_out=" + std::to_string(disabled.timed_out) + ", status=" + std::to_string(disabled.status) + ")");
         fs::current_path(original);
