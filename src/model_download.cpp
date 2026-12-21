@@ -29,8 +29,7 @@ ModelFiles download_gguf_model(std::string name, const std::string &models_dir, 
     if (!io.list_remote) io.list_remote = [](const auto &repo) { return list_hub_files(repo); };
     if (!io.download) io.download = [](const auto &repo, const auto &file, const auto &directory) { download_hub_file(repo, file, directory); };
     if (name.empty()) name = ezl_getenv_default("DEFAULT_MODEL");
-    const bool unsloth_qwen4 = qwen4_35b_a3b(name) &&
-        (name.find('/') == std::string::npos || lower(name).rfind("unsloth/", 0) == 0);
+    const bool unsloth_qwen4 = qwen4_35b_a3b_unsloth(name);
     if (unsloth_qwen4) name = qwen4_repository;
     const bool inkling = inkling2_mini_model(name);
     if (inkling && name.find('/') == std::string::npos) name = inkling2_mini_repository;
@@ -114,16 +113,27 @@ ModelFiles download_gguf_model(std::string name, const std::string &models_dir, 
         // This repository also ships speculative draft GGUFs, including Q8.
         return !inkling || lower(file).rfind("inkling-2-mini-", 0) == 0;
     };
+    const std::string stripped_quant =
+        (quant.rfind("UD-", 0) == 0 && quant.size() > 3) ? quant.substr(3) : "";
     std::vector<std::string> local;
     if (io.exists(directory)) for (const auto &file : io.list_local(directory)) if (is_weight(file)) local.push_back(file);
-    for (const auto &file : local) if (quant.empty() || file.find(quant) != std::string::npos) { result.model = join(directory, file); return result; }
+    for (const auto &file : local) {
+        if (quant.empty() || file.find(quant) != std::string::npos
+            || (!stripped_quant.empty() && file.find(stripped_quant) != std::string::npos)) {
+            result.model = join(directory, file);
+            return result;
+        }
+    }
     try {
         std::vector<std::string> files;
         for (const auto &file : io.list_remote(name)) if (is_weight(file)) files.push_back(file);
         if (!files.empty()) {
             std::string chosen;
             const auto fallback = inkling ? inkling2_mini_quant : "Q4_K";
-            for (const auto &pattern : {quant, std::string(fallback), std::string("Q5_K"), std::string("Q6_K"), std::string("Q8")}) {
+            std::vector<std::string> patterns{quant};
+            if (!stripped_quant.empty()) patterns.push_back(stripped_quant);
+            patterns.insert(patterns.end(), {std::string(fallback), std::string("Q5_K"), std::string("Q6_K"), std::string("Q8")});
+            for (const auto &pattern : patterns) {
                 for (const auto &file : files) if (file.find(pattern) != std::string::npos) { chosen = file; break; }
                 if (!chosen.empty()) break;
             }

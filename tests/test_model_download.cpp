@@ -446,6 +446,37 @@ void qwen4_acquisition() {
         expect(result.model == dir + "/" + first && result.projector == dir + "/mmproj-BF16.gguf", "Qwen4 shard selection");
     }
     expect(downloaded == std::vector<std::string>{second, "mmproj-BF16.gguf"}, "Qwen4 resumes and reuses a complete split");
+
+    // Custom single-file Qwen4-35B-A3B variant repo (e.g. XT adapter GGUF) keeps its own repo and matches UD-IQ3_XXS -> IQ3_XXS.
+    const std::string xt_repo = "JoshXT/Qwen4-35B-A3B-XT-GGUF";
+    const std::string xt_dir = "models/Qwen4-35B-A3B-XT";
+    const std::string xt_iq3 = "Qwen4-35B-A3B-XT-IQ3_XXS.gguf";
+    const std::string xt_q4 = "Qwen4-35B-A3B-XT-Q4_K_M.gguf";
+    std::vector<std::string> xt_local;
+    std::set<std::string> xt_cached;
+    std::vector<std::string> xt_downloads;
+    ezlocalai::ModelDownloadHooks xt_hooks;
+    xt_hooks.mkdir = [&](const auto &path) { expect(path == xt_dir, "Qwen4-XT cache path"); };
+    xt_hooks.list_local = [&](const auto &) { return xt_local; };
+    xt_hooks.exists = [&](const auto &path) {
+        return path == xt_dir || xt_cached.count(path) != 0;
+    };
+    xt_hooks.list_remote = [&](const auto &repo) {
+        expect(repo == xt_repo, "Qwen4-XT Hub repo");
+        return std::vector<std::string>{xt_q4, xt_iq3, "mmproj-BF16.gguf"};
+    };
+    xt_hooks.download = [&](const auto &repo, const auto &file, const auto &path) {
+        expect(repo == xt_repo && path == xt_dir, "Qwen4-XT asset location");
+        if (file == "mmproj-F16.gguf") throw std::runtime_error("404");
+        xt_downloads.push_back(file);
+        xt_local.push_back(file);
+        xt_cached.insert(xt_dir + "/" + file);
+    };
+    const auto xt_res = ezlocalai::download_gguf_model(xt_repo, "models", "UD-IQ3_XXS", false, xt_hooks);
+    expect(xt_res.model == xt_dir + "/" + xt_iq3 && xt_res.projector == xt_dir + "/mmproj-BF16.gguf",
+           "Qwen4-XT downloads single-file IQ3_XXS and BF16 projector");
+    expect(xt_downloads == std::vector<std::string>{"mmproj-BF16.gguf", xt_iq3},
+           "Qwen4-XT resolves UD-IQ3_XXS to IQ3_XXS single-file GGUF");
 }
 
 void inkling_acquisition() {

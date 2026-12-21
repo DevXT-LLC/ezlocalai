@@ -11,6 +11,27 @@ inline bool qwen4_35b_a3b(const std::string &model) {
     std::transform(name.begin(), name.end(), name.begin(), [](char c) {
         return c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c;
     });
-    return name == "qwen4-35b-a3b" || name == "qwen4-35b-a3b-gguf";
+    return name == "qwen4-35b-a3b"
+        || name == "qwen4-35b-a3b-gguf"
+        || name.rfind("qwen4-35b-a3b-", 0) == 0;
+}
+
+inline bool qwen4_35b_a3b_unsloth(const std::string &model) {
+    auto slash = model.find_last_of("/\\");
+    auto name = slash == std::string::npos ? model : model.substr(slash + 1);
+    std::transform(name.begin(), name.end(), name.begin(), [](char c) {
+        return c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c;
+    });
+    if (name != "qwen4-35b-a3b" && name != "qwen4-35b-a3b-gguf") {
+        return false;
+    }
+    if (slash == std::string::npos) {
+        return true;
+    }
+    auto owner = model.substr(0, slash);
+    std::transform(owner.begin(), owner.end(), owner.begin(), [](char c) {
+        return c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c;
+    });
+    return owner == "unsloth";
 }
 }
