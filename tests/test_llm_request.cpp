@@ -157,11 +157,20 @@ void managed(const fs::path &root){
         run.reaped();
     };
     check_context("qwen4-compose", "unsloth/Qwen4-35B-A3B-GGUF", "65536", "65536", nullptr, "262144");
+    check_context("qwen4-xt-compose", "JoshXT/Qwen4-35B-A3B-XT-GGUF", "65536", "65536", nullptr, "262144");
     const std::string qwen4 = "unsloth/Qwen4-35B-A3B";
     const auto thinking = nlohmann::json::parse(ezlocalai::llm_model_request_settings("{}", qwen4));
-    expect(thinking["temperature"] == 1.0 && thinking["top_p"] == 0.95 &&
+    expect(thinking["temperature"] == 0.4 && thinking["top_p"] == 0.9 &&
+           thinking["top_k"] == 20 && thinking["min_p"] == 0.05 &&
+           thinking["presence_penalty"] == 0.2 &&
            thinking["chat_template_kwargs"]["reasoning_effort"] == "high" &&
            thinking["chat_template_kwargs"]["preserve_thinking"] == true, "Qwen4 thinking defaults");
+    const auto xt_thinking = nlohmann::json::parse(
+        ezlocalai::llm_model_request_settings("{}", "JoshXT/Qwen4-35B-A3B-XT-GGUF"));
+    expect(xt_thinking["temperature"] == 0.4 && xt_thinking["top_p"] == 0.9 &&
+           xt_thinking["min_p"] == 0.05 && xt_thinking["presence_penalty"] == 0.2 &&
+           xt_thinking["chat_template_kwargs"]["reasoning_effort"] == "high" &&
+           xt_thinking["chat_template_kwargs"]["preserve_thinking"] == true, "Qwen4-XT thinking defaults");
     const auto off = nlohmann::json::parse(ezlocalai::llm_model_request_settings(
         R"({"reasoning_effort":"off","temperature":0.3})", qwen4));
     expect(off["top_p"] == 0.8 && off["temperature"] == 0.3 && off["presence_penalty"] == 1.5 &&

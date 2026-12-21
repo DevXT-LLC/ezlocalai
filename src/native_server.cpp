@@ -8615,7 +8615,7 @@ std::string llm_model_request_settings(const std::string &body, const std::strin
         "unsloth/Qwen3.6-35B-A3B-GGUF", "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", "unsloth/Qwen3.5-9B-MTP-GGUF", "unsloth/Qwen3.5-4B-MTP-GGUF"};
     std::string profile;
     if (realtime_audio_model(model)) profile = R"({"temperature":0.0,"top_p":1.0,"top_k":0,"min_p":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":false}})";
-    else if (qwen4) profile = R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"reasoning_effort":"high","preserve_thinking":true}})";
+    else if (qwen4) profile = R"({"temperature":0.4,"top_p":0.9,"top_k":20,"min_p":0.05,"presence_penalty":0.2,"repetition_penalty":1.0,"chat_template_kwargs":{"reasoning_effort":"high","preserve_thinking":true}})";
     else if (inkling) profile = R"({"temperature":1.0,"top_p":1.0,"top_k":0,"min_p":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"reasoning_effort":"high"}})";
     else if (qwen) profile = R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"medium"}})";
     else if (llm_minicpm5_model(model)) profile = R"({"temperature":1.0,"top_p":0.95,"min_p":0.0,"chat_template_kwargs":{"enable_thinking":false}})";
@@ -10142,7 +10142,10 @@ LlmCatalog captured_llm_catalog(const std::string &default_model) {
         const auto source = catalog.source(entry.first);
         if (qwen4_35b_a3b(source)) {
             if (default_context) entry.second.context = 262144;
-            if (default_quant || (compose_quant && settings.quants == compose_quant)) entry.second.quant = qwen4_quant;
+            if (qwen4_35b_a3b_unsloth(source) &&
+                (default_quant || (compose_quant && settings.quants == compose_quant))) {
+                entry.second.quant = qwen4_quant;
+            }
         }
         if (inkling2_mini_model(source)) {
             if (default_context) entry.second.context = inkling2_mini_context;
