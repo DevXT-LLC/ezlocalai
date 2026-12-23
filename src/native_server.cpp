@@ -14325,7 +14325,12 @@ HttpResponse NativeServer::enqueue_inference(const std::string &kind, const std:
     }
 
     const int result_bytes = std::max(65536, std::min(parse_positive_int_env("NATIVE_QUEUE_RESULT_BYTES", 4 * 1024 * 1024), 128 * 1024 * 1024));
-    std::vector<char> result(static_cast<size_t>(result_bytes));
+    const size_t result_capacity = static_cast<size_t>(result_bytes);
+    // Uninitialized: ezl_queue_wait NUL-terminates both buffers on entry and
+    // after a successful wait, and the only read site runs on rc == 0, so no
+    // byte beyond what the queue initialized is ever read. Skipping the
+    // value-initialization avoids zero-filling up to 128 MiB per request.
+    std::unique_ptr<char[]> result(new char[result_capacity]);
     char error[512];
     long wait_timeout_ms = config_.request_timeout_ms;
     bool tried_queue_fallback = false;
@@ -14343,7 +14348,7 @@ HttpResponse NativeServer::enqueue_inference(const std::string &kind, const std:
         }
     }
 
-    rc = ezl_queue_wait(queue_, request_id, wait_timeout_ms, result.data(), result.size(), error, sizeof(error));
+    rc = ezl_queue_wait(queue_, request_id, wait_timeout_ms, result.get(), result_capacity, error, sizeof(error));
     if (rc == ETIMEDOUT && llm_fallback_candidate && wait_timeout_ms != config_.request_timeout_ms) {
         ezl_request_status status = EZL_REQUEST_QUEUED;
         if (ezl_queue_get_request_status(queue_, request_id, &status) == 0 && status == EZL_REQUEST_QUEUED) {
@@ -14360,7 +14365,7 @@ HttpResponse NativeServer::enqueue_inference(const std::string &kind, const std:
         }
 
         const long remaining = std::max(1000L, config_.request_timeout_ms - wait_timeout_ms);
-        rc = ezl_queue_wait(queue_, request_id, remaining, result.data(), result.size(), error, sizeof(error));
+        rc = ezl_queue_wait(queue_, request_id, remaining, result.get(), result_capacity, error, sizeof(error));
     }
     if (rc == ETIMEDOUT) {
         ezl_queue_cancel(queue_, request_id);
