@@ -181,8 +181,12 @@ std::optional<LlmResponseError> LlmInferenceStream::failure() const {
 
 InferenceResult collect_llm_stream(InferenceResult result) {
     if (!result.stream) return result;
-    std::string chunk, prefix;
-    while (result.stream->next(&chunk)) prefix += "data: " + chunk + "\n\n";
+    std::string chunk;
+    // Amortized append chain: "data: " + chunk + "\n\n" byte-for-byte, but
+    // each piece appends in place instead of rebuilding the whole prefix per
+    // chunk (that concatenation was quadratic in the collected stream size).
+    std::string prefix;
+    while (result.stream->next(&chunk)) prefix.append("data: ").append(chunk).append("\n\n");
     result.failure = result.stream->failure();
     result.lazy_chat_stream = result.failure.has_value();
     if (result.failure) { result.stream_prefix = prefix; result.body = prefix + llm_stream_error_event(result.failure->message); }
