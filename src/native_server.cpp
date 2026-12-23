@@ -14383,7 +14383,7 @@ HttpResponse NativeServer::enqueue_inference(const std::string &kind, const std:
     { std::lock_guard<std::mutex> lock(forwarded->mutex); if (forwarded->response) return std::move(*forwarded->response);
       source_response = forwarded->source_response; fallback_dictionary = forwarded->fallback_dictionary;
       local_stream = std::move(forwarded->stream);
-      response_body = forwarded->local_body ? std::move(*forwarded->local_body) : std::string(result.data()); }
+      response_body = forwarded->local_body ? std::move(*forwarded->local_body) : std::string(result.get()); }
     if (local_stream) {
         source_response = true;
         if (allow_deferred_streaming && extract_json_bool(request_body, "stream", false)) {
