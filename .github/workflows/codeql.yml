@@ -7,15 +7,20 @@ on:
     branches: [ "main" ]
   schedule:
     - cron: "23 6 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 60
     permissions:
       security-events: write
       actions: read
@@ -24,26 +29,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Repo code scanning is configured for python only
-        # (code-scanning/default-setup: languages=["python"]).
-        # The C++/CMake engine is built inside managed Dockerfiles and is
-        # analyzed via the build pipeline; extending the matrix later is a
-        # one-line change here.
+        # Repo code scanning covers python only (replaces the broken
+        # platform-managed dynamic Default Setup runs). Interpreted
+        # languages can be added to this matrix directly; adding a
+        # compiled language (e.g. c-cpp) instead requires a matching
+        # matrix.include entry with an appropriate build-mode.
         language:
           - python
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           # Python is interpreted; no compilation step is needed.
           build-mode: none
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
