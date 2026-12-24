@@ -63,6 +63,10 @@ struct Driver {
     Result (*pci_bus_id)(char *, int, int) = nullptr;
     std::mutex context_mutex;
     std::map<int, void *> primary_contexts;
+    // XT-E2: a device's PCI bus ID is fixed for the process lifetime, so
+    // successful NVML resolves are cached; failures always retry. Guarded by
+    // context_mutex, which every cuda_memory_info() probe already holds.
+    std::map<int, std::string> pci_bus_ids;
     Driver() {
         if (!library) return;
 #ifdef EZLOCALAI_USE_HIP
@@ -216,10 +220,19 @@ CudaMemoryInfo cuda_memory_info(int ordinal) {
     int device = 0; checked(driver.device(&device, ordinal), "cuDeviceGet");
 #ifndef EZLOCALAI_USE_HIP
     if (driver.pci_bus_id && driver.memory) {
-        char bus[32] = {};
+        std::string bus;
+        const auto cached = driver.pci_bus_ids.find(device);
+        if (cached != driver.pci_bus_ids.end()) bus = cached->second;
+        else {
+            char resolved[32] = {};
+            if (driver.pci_bus_id(resolved, sizeof(resolved), device) == 0) {
+                bus = resolved;
+                driver.pci_bus_ids.emplace(device, bus);
+            }
+        }
         size_t total = 0;
-        if (driver.pci_bus_id(bus, sizeof(bus), device) == 0 && driver.memory(&total, device) == 0)
-            if (const auto free = nvml().free_memory(bus)) return {*free, total};
+        if (!bus.empty() && driver.memory(&total, device) == 0)
+            if (const auto free = nvml().free_memory(bus.c_str())) return {*free, total};
     }
 #endif
     auto found = driver.primary_contexts.find(device);

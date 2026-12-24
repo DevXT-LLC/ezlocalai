@@ -2041,28 +2041,25 @@ struct NativeGpuInfo {
     std::vector<double> free_per_gpu_gb;
 };
 
-double meminfo_kb_value(const std::string &key) {
+NativeMemoryInfo read_memory_info() {
+    NativeMemoryInfo info;
+    double total_kb = 0.0, available_kb = 0.0;
+    bool have_total = false, have_available = false;
+    // XT-E2: one /proc/meminfo pass fills both keys. The first occurrence of
+    // each key wins and a missing key stays absent, exactly matching the
+    // previous per-key scans while halving the parses per state build.
     std::ifstream in("/proc/meminfo");
-    std::string name;
+    std::string name, unit;
     double kb = 0.0;
-    std::string unit;
     while (in >> name >> kb >> unit) {
         if (!name.empty() && name.back() == ':') {
             name.pop_back();
         }
-        if (name == key) {
-            return kb;
-        }
+        if (name == "MemTotal" && !have_total) { total_kb = kb; have_total = true; }
+        else if (name == "MemAvailable" && !have_available) { available_kb = kb; have_available = true; }
     }
-    return 0.0;
-}
-
-NativeMemoryInfo read_memory_info() {
-    NativeMemoryInfo info;
-    const double total_kb = meminfo_kb_value("MemTotal");
-    const double available_kb = meminfo_kb_value("MemAvailable");
-    info.total_ram_gb = total_kb > 0.0 ? total_kb / (1024.0 * 1024.0) : 128.0;
-    info.free_ram_gb = available_kb > 0.0 ? available_kb / (1024.0 * 1024.0) : 0.0;
+    info.total_ram_gb = have_total && total_kb > 0.0 ? total_kb / (1024.0 * 1024.0) : 128.0;
+    info.free_ram_gb = have_available && available_kb > 0.0 ? available_kb / (1024.0 * 1024.0) : 0.0;
     return info;
 }
 
@@ -14627,7 +14624,9 @@ HttpResponse NativeServer::resources(bool sync_queue) const {
     auto fallback = native_fallback_decision(resources_.get(), fallback_client().url);
     // app.get_resources reports another live reading even when fallback is
     // disabled; should_use_ezlocalai_fallback itself returns early in that case.
-    fallback.free_vram_gb = resources_->get_total_free_vram();
+    // XT-E2: one GPU sweep per tick. get_status() above already probed this
+    // same reading; reuse it instead of paying a second per-GPU NVML sweep.
+    fallback.free_vram_gb = gpu.free_vram_gb;
     fallback.free_ram_gb = resources_->get_free_ram();
     fallback.memory_threshold_gb = fallback_memory_threshold();
     if (!std::isfinite(fallback.memory_threshold_gb)) throw std::invalid_argument("Non-finite resource JSON value");
@@ -14745,8 +14744,10 @@ HttpResponse NativeServer::resources(bool sync_queue) const {
         RouterSlotState image;
         image.capacity = 1;
         image.in_flight = resources_->get_model_active_count(ModelType::Image);
+        // XT-E2: share this tick's single GPU sweep recorded in get_status()
+        // instead of probing every GPU again for the same reading.
         if (image_should_unload_llm(resident_llm, image_loaded, secondary,
-                [this] { return resources_->get_total_free_vram(); }, [this] { return !image_client().url.empty(); }) && llm_in_flight > 0)
+                [&gpu] { return gpu.free_vram_gb; }, [this] { return !image_client().url.empty(); }) && llm_in_flight > 0)
             image.in_flight = std::max(1, image.in_flight);
         image.available = std::max(0, image.capacity - image.in_flight);
         cap_slots["image"] = image;
