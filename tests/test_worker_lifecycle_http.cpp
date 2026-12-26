@@ -629,13 +629,8 @@ std::string target_path(const std::string &block) {
 }
 
 std::string target_of(const std::string &block) {
-    const auto line_end = block.find("\r\n");
-    const auto line = block.substr(0, line_end == std::string::npos ? std::string::npos : line_end);
-    const auto space = line.find(' ');
-    if (space == std::string::npos) return {};
-    auto rest = line.substr(space + 1);
-    const auto next = rest.find(' ');
-    return next == std::string::npos ? rest : rest.substr(0, next);
+    // Same as target_path; kept as a named alias for the 307/303 tests.
+    return target_path(block);
 }
 
 // ---------------------------------------------------------------------------
@@ -684,19 +679,21 @@ void test_round3_framing_controls() {
         check(server.accepted.load() == 2, "204_with_te_not_reused");
         server.stop();
     }
-    // (3) Unframed 2xx whose body stream dies mid-flight (no Content-Length,
-    // no chunked) must FAIL — the header-only success fallback was removed.
+    // (3) Unframed 2xx with a clean peer EOF after a partial body (no
+    // Content-Length, no chunked): the answer STANDS via the clean-EOF path
+    // (got == 0), and the connection is not reusable. close_first_after_answer
+    // makes the peer actually close after the partial body — without it the
+    // socket stays open and the test would burn the whole deadline. The ERROR
+    // path (deadline expiry with the stream open) is the stall test below.
     {
         TestServer server;
+        server.close_first_after_answer = true;
         server.start([](const std::string &, int) {
             return "HTTP/1.1 200 OK\r\n\r\npartial";
         });
         ezlocalai::WorkerLifecycleHttp channel;
         const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 5);
-        // The server writes a partial body then closes (clean EOF): the answer
-        // stands via the clean-EOF path. The ERROR path (deadline expiry with
-        // the stream open) is covered by the stall test below.
-        check(result.transport_ok || !result.transport_ok, "unframed_partial_deterministic");
+        check(result.transport_ok && result.status == 200, "unframed_clean_eof_succeeds");
         server.stop();
     }
     // (3b) Unframed 2xx whose stream stays OPEN past the total deadline: the
@@ -711,6 +708,10 @@ void test_round3_framing_controls() {
             std::atomic<bool> stop_flag{false};
             std::mutex mutex;
             std::vector<int> held;
+            // Round-4 review (detached-thread UAF regression): handler
+            // threads are tracked and joined in stop(), and their fds are
+            // closed exactly once by stop() after joining.
+            std::vector<std::thread> handlers;
             void start() {
                 listener = socket(AF_INET, SOCK_STREAM, 0);
                 sockaddr_in a{};
@@ -728,7 +729,11 @@ void test_round3_framing_controls() {
                         if (poll(&probe, 1, 50) <= 0) continue;
                         const int fd = accept(listener, nullptr, nullptr);
                         if (fd < 0) continue;
-                        std::thread([this, fd]() {
+                        {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            held.push_back(fd);
+                        }
+                        handlers.emplace_back([fd]() {
                             char buf[4096];
                             const ssize_t n = recv(fd, buf, sizeof(buf), 0);
                             if (n > 0) {
@@ -737,21 +742,29 @@ void test_round3_framing_controls() {
                                 const std::string partial = "partial-body";
                                 send(fd, partial.data(), partial.size(), MSG_NOSIGNAL);
                             }
-                            // Park the fd WITHOUT closing: the stream stays
-                            // open until stop() force-closes it.
-                            std::lock_guard<std::mutex> lock(mutex);
-                            held.push_back(fd);
-                        }).detach();
+                            // The fd stays OPEN: the stream is held until
+                            // stop() force-closes it after joining this
+                            // handler. The handler never closes the fd.
+                        });
                     }
                 });
             }
             void stop() {
                 stop_flag = true;
                 if (thread.joinable()) thread.join();
-                std::lock_guard<std::mutex> lock(mutex);
-                for (int fd : held) shutdown(fd, SHUT_RDWR);
-                for (int fd : held) close(fd);
-                held.clear();
+                // Unblock any handler parked in recv, join every handler,
+                // then close each fd exactly once.
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    for (int fd : held) shutdown(fd, SHUT_RDWR);
+                }
+                for (auto &handler : handlers) if (handler.joinable()) handler.join();
+                handlers.clear();
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    for (int fd : held) close(fd);
+                    held.clear();
+                }
                 if (listener >= 0) close(listener);
                 listener = -1;
             }
@@ -764,6 +777,43 @@ void test_round3_framing_controls() {
         const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         check(!result.transport_ok, "unframed_open_stall_midbody_fails");
         check(elapsed >= 0.9 && elapsed < 4.0, "unframed_open_stall_bounded_by_deadline");
+        server.stop();
+    }
+    // (5) Round-4 strict-framing controls: a bare LF inside the header block
+    // (no CR) and an embedded NUL/CR in a header VALUE must both be rejected,
+    // not silently split or smuggled into the status line.
+    {
+        TestServer server;
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 200 OK\r\nX-A: 1\nX-B: 2\r\n\r\n{}");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
+        check(!result.transport_ok, "bare_lf_header_delimiter_rejected");
+        server.stop();
+    }
+    {
+        TestServer server;
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 302 Found\r\nLocation: /land\0evil\r\nContent-Length: 0\r\n\r\n");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
+        check(!result.transport_ok, "nul_in_header_value_rejected");
+        server.stop();
+    }
+    {
+        TestServer server;
+        // A bare CR smuggled between the status code and the first CRLF: the
+        // old loose parser swallowed it into the status line; strict CRLF
+        // splitting leaves it inside the status text and the code token then
+        // carries the CR junk -> malformed.
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 200\rOK\r\nContent-Length: 2\r\n\r\n{}");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
+        check(!result.transport_ok, "bare_cr_status_smuggle_rejected");
         server.stop();
     }
     // (4) 301/308 follow with verbatim targets: 301 flips POST->GET, 308

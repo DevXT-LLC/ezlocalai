@@ -114,13 +114,25 @@ struct LifecycleHeader {
 // caller can consume a partial header set.
 bool parse_lifecycle_headers(const std::string &block, std::vector<LifecycleHeader> *out) {
     out->clear();
-    std::istringstream input(block);
-    std::string line;
-    // The block's first line is the status line (validated separately); only
-    // subsequent lines are header fields.
-    if (!std::getline(input, line)) return false;
-    for (; std::getline(input, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+    // Split STRICTLY on CRLF: getline over '\n' would accept a bare LF as a
+    // field delimiter (and a bare CR could be smuggled into the status line),
+    // neither of which RFC 9112 allows. Reject any line that still contains a
+    // bare CR or LF after the strict split.
+    std::vector<std::string> lines;
+    size_t begin = 0;
+    for (;;) {
+        const auto crlf = block.find("\r\n", begin);
+        if (crlf == std::string::npos) {
+            lines.push_back(block.substr(begin));
+            break;
+        }
+        lines.push_back(block.substr(begin, crlf - begin));
+        begin = crlf + 2;
+    }
+    if (lines.empty() || lines[0].empty()) return false;
+    for (size_t i = 1; i < lines.size(); ++i) {
+        const std::string &line = lines[i];
+        if (line.find('\r') != std::string::npos || line.find('\n') != std::string::npos) return false;
         if (!line.empty() && (line.front() == ' ' || line.front() == '\t')) return false; // obs-fold
         const auto colon = line.find(':');
         if (colon == std::string::npos) return false;
@@ -129,8 +141,14 @@ bool parse_lifecycle_headers(const std::string &block, std::vector<LifecycleHead
         for (char ch : name) {
             if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_') return false;
         }
+        // Header values must be sendable: no NUL/CR/LF or other ASCII control
+        // character may survive into a Location (redirect target) or any
+        // reused request field.
         const auto start = line.find_first_not_of(" \t", colon + 1);
-        out->push_back({lower_copy(name), start == std::string::npos ? std::string() : trimmed(line.substr(start))});
+        std::string value = start == std::string::npos ? std::string() : trimmed(line.substr(start));
+        if (value.find('\0') != std::string::npos || value.find('\r') != std::string::npos
+            || value.find('\n') != std::string::npos) return false;
+        out->push_back({lower_copy(name), std::move(value)});
     }
     return true;
 }
@@ -176,8 +194,11 @@ public:
                 // have generated: the drain runs while still blocked, before
                 // the mask restore, so no application signal is swallowed.
                 // EINTR (an unrelated signal interrupting the wait) must not
-                // end the drain — retry — and errno is saved/restored so a
-                // destructor never clobbers the caller's errno.
+                // end the drain — retry — and errno around the sigtimedwait
+                // loop is saved/restored so the drain itself does not
+                // clobber a caller-observable errno (the SSL_shutdown call
+                // above may set it; that is the destructor's own, transient
+                // errno and is restored too).
                 const int saved_errno = errno;
                 struct timespec immediate = {0, 0};
                 siginfo_t info;
@@ -347,8 +368,10 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
         std::ostringstream request;
         request << method << " " << target << " HTTP/1.1\r\n"
                 << "Host: " << parsed.host_header() << "\r\n"
-                << "Connection: keep-alive\r\n"
-                << "Content-Length: " << body.size() << "\r\n";
+                << "Connection: keep-alive\r\n";
+        // RFC 9110 §8.6: a GET carries no content — omit Content-Length for
+        // a bodyless request rather than emitting a misleading ": 0".
+        if (!body.empty()) request << "Content-Length: " << body.size() << "\r\n";
         // A 301/302/303 downgrade to GET clears the entity type: omit the
         // header entirely rather than emitting an invalid empty one.
         if (!content_type.empty()) request << "Content-Type: " << content_type << "\r\n";
@@ -411,9 +434,28 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
         }
         const auto header_end = buffer.find("\r\n\r\n");
         header_block = buffer.substr(0, header_end);
-        std::istringstream status_line(header_block);
-        std::string code_text;
-        if (!(status_line >> version >> code_text) || code_text.size() != 3
+        // The status line is exactly the FIRST CRLF-delimited line; stream
+        // extraction across the whole block would happily parse over embedded
+        // line breaks and whitespace. Require HTTP/1.x + exactly 3 digits.
+        const auto first_line_end = header_block.find("\r\n");
+        const std::string status_text = first_line_end == std::string::npos ? header_block : header_block.substr(0, first_line_end);
+        const auto first_space = status_text.find(' ');
+        if (first_space == std::string::npos) {
+            outcome.error = "Malformed lifecycle response status line";
+            return outcome;
+        }
+        version = status_text.substr(0, first_space);
+        // The code is the SECOND whitespace-delimited token of line 0 only;
+        // an optional reason phrase may follow. No embedded CR/LF can reach
+        // here (line 0 ends at the first CRLF) and no stream extraction
+        // skips over a line break into the header block.
+        const auto code_start = status_text.find_first_not_of(' ', first_space + 1);
+        const auto code_end = code_start == std::string::npos
+            ? std::string::npos : status_text.find_first_of(" \t", code_start);
+        const std::string code_text = code_start == std::string::npos
+            ? std::string()
+            : status_text.substr(code_start, code_end == std::string::npos ? std::string::npos : code_end - code_start);
+        if (code_text.size() != 3
             || !std::all_of(code_text.begin(), code_text.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) {
             outcome.error = "Malformed lifecycle response status line";
             return outcome;
@@ -738,6 +780,12 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
     if (parsed.scheme != "http" && parsed.scheme != "https") {
         return {false, 0, "Lifecycle URL is not a supported http:// or https:// URL"};
     }
+    // The resolved host rides on the request line and into TLS/SNI; a NUL or
+    // control character there truncates name resolution while writing raw
+    // bytes onto the wire. Reject an unusable host up front.
+    if (!lifecycle_value_is_sendable(parsed.host_header()) || parsed.host.empty()) {
+        return {false, 0, "Lifecycle URL host is not sendable"};
+    }
     if (!lifecycle_target_is_sendable(path) || !lifecycle_value_is_sendable(authorization)
         || !lifecycle_value_is_sendable(content_type) || !lifecycle_value_is_sendable(user_agent)) {
         return {false, 0, "Lifecycle request field contains illegal control characters"};
@@ -835,6 +883,14 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
                     next.require_http();
                 } catch (const std::exception &) {
                     return {true, status, std::string()};
+                }
+                // Validate the hop's host and request target BEFORE it is
+                // ever connected to or written onto a reused connection:
+                // a Location carrying NUL/control characters or an empty
+                // host must fail, not truncate silently at resolution.
+                if (!lifecycle_value_is_sendable(next.host_header()) || next.host.empty()
+                    || !lifecycle_target_is_sendable(next.request_target())) {
+                    return {false, 0, "Lifecycle redirect target is not sendable"};
                 }
                 if (redirect >= 9) return {false, 0, "Too many lifecycle redirects"};
                 if (status == 303 || status == 301 || status == 302) {
