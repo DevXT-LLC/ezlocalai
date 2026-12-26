@@ -12493,6 +12493,17 @@ std::string NativeServer::worker_heartbeat_body(std::map<std::string, std::strin
         // must never be treated as "unchanged" and elided (the router answers
         // a beat without it with 400 and the worker would thrash re-register).
         pin_worker_heartbeat_identity(&payload, values);
+        // F-hazard (post-r5 review): the router revokes the stored
+        // http_request_encodings on any beat whose extra lacks that key, so
+        // a delta beat that elides an unchanged extra would silently kill
+        // gzip compression. When the delta elided extra, pin the CURRENT
+        // encodings member into a minimal extra; the router merges extra
+        // per key, so the other extra keys survive.
+        const auto extra_it = values.find("extra");
+        if (extra_it != values.end()) {
+            pin_worker_heartbeat_elided_extra(&payload,
+                json_object_field(extra_it->second, "http_request_encodings", ""));
+        }
     } else {
         payload = values;
     }
