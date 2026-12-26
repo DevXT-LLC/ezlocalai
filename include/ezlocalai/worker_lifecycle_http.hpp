@@ -22,9 +22,11 @@ struct LifecyclePostResult {
 // the http_deadline.hpp primitives (HttpDeadline / http_resolve / http_connect
 // / http_tls_connect / http_read / http_write). Structural guards against the
 // discarded round-1 prototype's defect classes:
-//   - No SSL_pending-style probes anywhere: a stale pooled socket is detected
-//     by a zero-timeout readiness probe or fails on the next deadline-bound
-//     write/read, so an idle peer can never hang the exchange.
+//   - Stale pooled sockets are detected with a zero-timeout readiness probe
+//     plus, on OpenSSL 3.x, SSL_has_pending for records already decrypted
+//     but not yet handed up (invisible to poll); otherwise the next
+//     deadline-bound write/read fails, so an idle peer can never hang the
+//     exchange.
 //   - SIGPIPE: all writes go through http_write (MSG_NOSIGNAL for plain
 //     sockets, thread-scoped signal blocking for TLS operations).
 //   - Double close: LifecycleConnection owns its fd/SSL/SSL_CTX handles and

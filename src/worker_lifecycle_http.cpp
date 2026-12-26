@@ -175,9 +175,19 @@ public:
                 // Consume only the SIGPIPE this destructor's own write may
                 // have generated: the drain runs while still blocked, before
                 // the mask restore, so no application signal is swallowed.
+                // EINTR (an unrelated signal interrupting the wait) must not
+                // end the drain — retry — and errno is saved/restored so a
+                // destructor never clobbers the caller's errno.
+                const int saved_errno = errno;
                 struct timespec immediate = {0, 0};
                 siginfo_t info;
-                while (sigtimedwait(&blocked, &info, &immediate) >= 0) {}
+                for (;;) {
+                    const auto waited = sigtimedwait(&blocked, &info, &immediate);
+                    if (waited >= 0) continue;
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                errno = saved_errno;
             }
             if (masked) pthread_sigmask(SIG_SETMASK, &previous, nullptr);
             SSL_free(ssl_);
@@ -338,9 +348,11 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
         request << method << " " << target << " HTTP/1.1\r\n"
                 << "Host: " << parsed.host_header() << "\r\n"
                 << "Connection: keep-alive\r\n"
-                << "Content-Length: " << body.size() << "\r\n"
-                << "Content-Type: " << content_type << "\r\n"
-                << "User-Agent: " << user_agent << "\r\n";
+                << "Content-Length: " << body.size() << "\r\n";
+        // A 301/302/303 downgrade to GET clears the entity type: omit the
+        // header entirely rather than emitting an invalid empty one.
+        if (!content_type.empty()) request << "Content-Type: " << content_type << "\r\n";
+        request << "User-Agent: " << user_agent << "\r\n";
         if (!authorization.empty()) request << "Authorization: " << authorization << "\r\n";
         request << "\r\n" << body;
         const std::string raw = request.str();
@@ -452,6 +464,7 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
     bool chunked = false;
     bool transfer_encoding_seen = false;
     bool encoding_trusted = true;
+    std::vector<std::string> transfer_tokens;
     std::vector<std::string> length_values;
     for (const auto &entry : headers) {
         const std::string value = lower_copy(entry.value);
@@ -462,21 +475,27 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
             }
         } else if (entry.name == "transfer-encoding") {
             transfer_encoding_seen = true;
-            // RFC 9112: only the exact single "chunked" transfer-coding may
-            // be honored here. Any list (gzip,chunked / chunked,gzip), an
-            // unknown coding, or a lookalike such as "xchunked" is framing
-            // this channel cannot prove — the old substring probe matched
-            // all of them.
-            const auto tokens = split_csv_tokens(value);
-            encoding_trusted = tokens.size() == 1 && tokens[0] == "chunked";
-            chunked = encoding_trusted;
+            // Accumulate across ALL Transfer-Encoding header occurrences:
+            // per-header evaluation would let duplicate headers
+            // (gzip + chunked) overwrite each other and bypass the check.
+            for (const auto &token : split_csv_tokens(value)) transfer_tokens.push_back(token);
         } else if (entry.name == "content-length") {
             length_values.push_back(trimmed(entry.value));
         }
     }
-    if (transfer_encoding_seen && !chunked) {
-        outcome.error = "Untrustworthy Transfer-Encoding in lifecycle response";
-        return outcome;
+    // RFC 9112: only the exact single "chunked" transfer-coding may be
+    // honored here, evaluated across all header occurrences. Any list
+    // (gzip,chunked / chunked,gzip), an unknown coding, duplicate headers
+    // (gzip + chunked, or duplicated chunked), or a lookalike such as
+    // "xchunked" is framing this channel cannot prove — the old substring
+    // probe matched all of them.
+    if (transfer_encoding_seen) {
+        encoding_trusted = transfer_tokens.size() == 1 && transfer_tokens[0] == "chunked";
+        chunked = encoding_trusted;
+        if (!chunked) {
+            outcome.error = "Untrustworthy Transfer-Encoding in lifecycle response";
+            return outcome;
+        }
     }
     if (chunked && !length_values.empty()) {
         // Transfer-Encoding together with Content-Length is an ambiguous,
@@ -523,9 +542,12 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
     // keep-alive connection until the deadline for no reason.
     if (status == 204 || status == 304) {
         // Never reusable when the framing is unproven: reuse requires the
-        // receive buffer to hold nothing past the headers (no contradictory
-        // Content-Length body and no pipelined trailing bytes).
-        const bool clean = buffer.empty() && (!has_length_header || content_length == 0);
+        // receive buffer to hold nothing past the headers, no contradictory
+        // Content-Length body, no pipelined trailing bytes, and NO
+        // Transfer-Encoding at all — a 204/304 with chunked framing leaves
+        // the stream state unproven for the next exchange.
+        const bool clean = buffer.empty() && !transfer_encoding_seen
+            && (!has_length_header || content_length == 0);
         outcome.transport_ok = true;
         outcome.reusable = !server_close && version == "HTTP/1.1" && clean;
         return outcome;
@@ -592,20 +614,24 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
     }
 
     // No framing at all: read to EOF; the connection cannot be reused.
+    // An error/timeout mid-stream is a FAILURE even on 2xx (no success
+    // fallback): the body is truncated mid-flight, unlike the chunked path
+    // where only a clean peer EOF grants parity. Unframed reads have no
+    // Content-Length bound, so cap accumulation explicitly.
+    size_t body_so_far = buffer.size();
     for (;;) {
         char chunk[4096];
         const auto got = http_read(connection.fd(), connection.ssl(), chunk, sizeof(chunk), deadline);
         if (got < 0) {
-            if (status >= 200 && status < 300) {
-                // F3 parity for unframed answers: a 2xx stands once its
-                // headers arrived even when the optional body read fails.
-                outcome.transport_ok = true;
-                return outcome;
-            }
             outcome.error = "Failed reading unframed lifecycle response";
             return outcome;
         }
-        if (got == 0) break;
+        if (got == 0) break; // Clean peer EOF: the answer stands.
+        body_so_far += static_cast<size_t>(got);
+        if (body_so_far > kMaxBodyBytes) {
+            outcome.error = "Lifecycle response body exceeded limit";
+            return outcome;
+        }
     }
     outcome.transport_ok = true;
     outcome.reusable = false;
@@ -632,6 +658,13 @@ bool parse_content_length_decimal(const std::string &value, size_t *out) {
 // conclusive for the FIN/RST states here.
 bool pooled_connection_stale(const LifecycleConnection &connection, double idle_seconds) {
     if (idle_seconds >= kMaxIdleSeconds) return true;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    // Check BEFORE poll(): bytes OpenSSL already decrypted but not yet handed
+    // to the application never raise poll readiness, so the ready == 0 path
+    // below is exactly where this case would hide. A pooled TLS socket
+    // holding them is desynchronized for the next exchange.
+    if (connection.ssl() && SSL_has_pending(connection.ssl())) return true;
+#endif
     pollfd probe{connection.fd(), POLLIN | POLLERR | POLLHUP | POLLNVAL, 0};
     const auto ready = poll(&probe, 1, 0);
     if (ready < 0) return true;  // poll error: socket state is unknowable.
@@ -646,12 +679,6 @@ bool pooled_connection_stale(const LifecycleConnection &connection, double idle_
         // exchange — discard and reconnect instead.
         return true;
     }
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    // Bytes OpenSSL already decrypted but not yet handed to the application
-    // are invisible to poll(fd); a pooled TLS socket holding them is
-    // desynchronized for the next exchange.
-    if (connection.ssl() && SSL_has_pending(connection.ssl())) return true;
-#endif
     return false;
 }
 
@@ -674,13 +701,18 @@ void WorkerLifecycleHttp::clear() {
 // Request-line and header values travel on a reused keep-alive connection, so
 // any CR/LF/NUL in them could split the request or inject headers.
 bool lifecycle_value_is_sendable(const std::string &value) {
-    // find_first_of with a C-string stops at the NUL terminator, so the
-    // embedded-NUL case must use std::string::find (which honours the
-    // string's own length). CR/LF/NUL are header-injection vectors; spaces
-    // are legal inside header VALUES ("Bearer <token>") but never inside a
-    // request target, which lifecycle_target_is_sendable checks separately.
-    return value.find('\r') == std::string::npos && value.find('\n') == std::string::npos
-        && value.find('\0') == std::string::npos;
+    // No ASCII control character may ride on a reused request line or header
+    // (0x00-0x1f and 0x7f): NUL/CR/LF split or inject, TAB and friends are
+    // rejected as a class. find_first_of with a C-string stops at the NUL
+    // terminator, so embedded NUL must go through std::string::find, which
+    // honours the string's own length. Spaces are legal inside header VALUES
+    // ("Bearer <token>") but never inside a request target, which
+    // lifecycle_target_is_sendable checks separately.
+    if (value.find('\0') != std::string::npos) return false;
+    for (const char ch : value) {
+        if (static_cast<unsigned char>(ch) < 0x20 || static_cast<unsigned char>(ch) == 0x7f) return false;
+    }
+    return true;
 }
 
 // The request target rides on the request line of a reused keep-alive

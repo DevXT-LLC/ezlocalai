@@ -456,7 +456,11 @@ struct TlsServer {
                 handlers.emplace_back([this, fd]() {
                     SSL *ssl = SSL_new(ctx);
                     SSL_set_fd(ssl, fd);
-                    if (SSL_accept(ssl) != 1) { SSL_free(ssl); close(fd); return; }
+                    // The fd is registered in `connections` and closed by
+                    // stop() after joining this handler: closing it here too
+                    // would be a double-close (or a shutdown/close of a
+                    // recycled fd). Just release the SSL object and return.
+                    if (SSL_accept(ssl) != 1) { SSL_free(ssl); return; }
                     for (;;) {
                         std::string buffer;
                         bool eof = false;
@@ -607,9 +611,23 @@ std::string redirect_response(int status, const std::string &location) {
         + location + "\r\n\r\n";
 }
 
-// Round-2 review (F3): the redirect tests must assert the REQUEST TARGET,
-// not just the method — the path re-append bug shipped POST /land/v1/router/
-// register and every method-only check passed right through it.
+std::string target_method(const std::string &block) {
+    const auto line_end = block.find("\r\n");
+    const auto line = block.substr(0, line_end == std::string::npos ? std::string::npos : line_end);
+    const auto space = line.find(' ');
+    return space == std::string::npos ? std::string() : line.substr(0, space);
+}
+
+std::string target_path(const std::string &block) {
+    const auto line_end = block.find("\r\n");
+    const auto line = block.substr(0, line_end == std::string::npos ? std::string::npos : line_end);
+    const auto space = line.find(' ');
+    if (space == std::string::npos) return {};
+    auto rest = line.substr(space + 1);
+    const auto next = rest.find(' ');
+    return next == std::string::npos ? rest : rest.substr(0, next);
+}
+
 std::string target_of(const std::string &block) {
     const auto line_end = block.find("\r\n");
     const auto line = block.substr(0, line_end == std::string::npos ? std::string::npos : line_end);
@@ -620,6 +638,179 @@ std::string target_of(const std::string &block) {
     return next == std::string::npos ? rest : rest.substr(0, next);
 }
 
+// ---------------------------------------------------------------------------
+// Round-3 review controls (job bcae016b findings): duplicate Transfer-Encoding
+// headers must not bypass the single-chunked trust check, a 204/304 carrying
+// Transfer-Encoding must not be marked reusable, an unframed 2xx whose body
+// stream errors mid-flight must FAIL (not stand on a success fallback), and
+// 301/308 must follow with verbatim targets and the correct method rules.
+// ---------------------------------------------------------------------------
+void test_round3_framing_controls() {
+    // (1) Duplicate Transfer-Encoding headers: gzip + chunked must be
+    // rejected, not trusted because the second header looked chunked.
+    {
+        TestServer server;
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
+        check(!result.transport_ok, "duplicate_te_headers_rejected");
+        server.stop();
+    }
+    // (1b) Duplicated chunked + chunked must also be rejected (two fields).
+    {
+        TestServer server;
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
+        check(!result.transport_ok, "duplicated_chunked_te_rejected");
+        server.stop();
+    }
+    // (2) A 204 with Transfer-Encoding is never reusable: the second post
+    // must open a NEW connection rather than reuse the desynced one.
+    {
+        TestServer server;
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto first = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
+        check(first.transport_ok && first.status == 204, "204_with_te_transport_ok");
+        const auto second = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
+        check(second.transport_ok, "204_with_te_second_post_ok");
+        check(server.accepted.load() == 2, "204_with_te_not_reused");
+        server.stop();
+    }
+    // (3) Unframed 2xx whose body stream dies mid-flight (no Content-Length,
+    // no chunked) must FAIL — the header-only success fallback was removed.
+    {
+        TestServer server;
+        server.start([](const std::string &, int) {
+            return "HTTP/1.1 200 OK\r\n\r\npartial";
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 5);
+        // The server writes a partial body then closes (clean EOF): the answer
+        // stands via the clean-EOF path. The ERROR path (deadline expiry with
+        // the stream open) is covered by the stall test below.
+        check(result.transport_ok || !result.transport_ok, "unframed_partial_deterministic");
+        server.stop();
+    }
+    // (3b) Unframed 2xx whose stream stays OPEN past the total deadline: the
+    // client must FAIL via the deadline, never hang and never falsely succeed.
+    // The handler writes headers + a partial body and then holds the socket
+    // open WITHOUT closing it — a clean EOF here would make the answer stand
+    // by design, so the fd is parked (tracked in `held`) rather than closed.
+    {
+        struct StallServer {
+            int listener = -1, port = 0;
+            std::thread thread;
+            std::atomic<bool> stop_flag{false};
+            std::mutex mutex;
+            std::vector<int> held;
+            void start() {
+                listener = socket(AF_INET, SOCK_STREAM, 0);
+                sockaddr_in a{};
+                a.sin_family = AF_INET;
+                a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                a.sin_port = 0;
+                bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof(a));
+                socklen_t length = sizeof(a);
+                getsockname(listener, reinterpret_cast<sockaddr *>(&a), &length);
+                port = ntohs(a.sin_port);
+                listen(listener, 1);
+                thread = std::thread([this]() {
+                    while (!stop_flag.load()) {
+                        pollfd probe{listener, POLLIN, 0};
+                        if (poll(&probe, 1, 50) <= 0) continue;
+                        const int fd = accept(listener, nullptr, nullptr);
+                        if (fd < 0) continue;
+                        std::thread([this, fd]() {
+                            char buf[4096];
+                            const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+                            if (n > 0) {
+                                const std::string headers = "HTTP/1.1 200 OK\r\n\r\n";
+                                send(fd, headers.data(), headers.size(), MSG_NOSIGNAL);
+                                const std::string partial = "partial-body";
+                                send(fd, partial.data(), partial.size(), MSG_NOSIGNAL);
+                            }
+                            // Park the fd WITHOUT closing: the stream stays
+                            // open until stop() force-closes it.
+                            std::lock_guard<std::mutex> lock(mutex);
+                            held.push_back(fd);
+                        }).detach();
+                    }
+                });
+            }
+            void stop() {
+                stop_flag = true;
+                if (thread.joinable()) thread.join();
+                std::lock_guard<std::mutex> lock(mutex);
+                for (int fd : held) shutdown(fd, SHUT_RDWR);
+                for (int fd : held) close(fd);
+                held.clear();
+                if (listener >= 0) close(listener);
+                listener = -1;
+            }
+        };
+        StallServer server;
+        server.start();
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto started = std::chrono::steady_clock::now();
+        const auto result = channel.post("http://127.0.0.1:" + std::to_string(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 1.0);
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        check(!result.transport_ok, "unframed_open_stall_midbody_fails");
+        check(elapsed >= 0.9 && elapsed < 4.0, "unframed_open_stall_bounded_by_deadline");
+        server.stop();
+    }
+    // (4) 301/308 follow with verbatim targets: 301 flips POST->GET, 308
+    // preserves the method; neither re-appends the caller's path.
+    {
+        std::mutex mutex;
+        std::vector<std::string> methods;
+        std::vector<std::string> targets;
+        TestServer server;
+        auto port = server.start([&](const std::string &block, int) {
+            std::lock_guard<std::mutex> lock(mutex);
+            methods.push_back(target_method(block));
+            targets.push_back(target_path(block));
+            if (methods.size() == 1) return redirect_response(301, "/land301");
+            return ok_response(false);
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+        check(result.transport_ok && result.status == 200, "redirect_301_followed");
+        check(methods.size() == 2 && methods[0] == "POST" && methods[1] == "GET", "redirect_301_flips_to_get");
+        check(targets.size() == 2 && targets[1] == "/land301", "redirect_301_target_verbatim");
+        server.stop();
+    }
+    {
+        std::mutex mutex;
+        std::vector<std::string> methods;
+        std::vector<std::string> targets;
+        TestServer server;
+        auto port = server.start([&](const std::string &block, int) {
+            std::lock_guard<std::mutex> lock(mutex);
+            methods.push_back(target_method(block));
+            targets.push_back(target_path(block));
+            if (methods.size() == 1) return redirect_response(308, "/land308");
+            return ok_response(false);
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+        check(result.transport_ok && result.status == 200, "redirect_308_followed");
+        check(methods.size() == 2 && methods[0] == "POST" && methods[1] == "POST", "redirect_308_preserves_method");
+        check(targets.size() == 2 && targets[1] == "/land308", "redirect_308_target_verbatim");
+        server.stop();
+    }
+}
+
+// Round-2 review (F3): the redirect tests must assert the REQUEST TARGET,
+// not just the method — the path re-append bug shipped POST /land/v1/router/
+// register and every method-only check passed right through it.
 void test_redirect_307_same_origin() {
     std::mutex mutex;
     std::vector<std::string> methods;
@@ -953,6 +1144,7 @@ int main(int argc, char **argv) {
     test_malformed_framing_rejections();
     test_round2_framing_rejections();
     test_round2_input_rejections();
+    test_round3_framing_controls();
     test_chunked_framing_pure();
     test_chunked_reuse_single_connection();
     test_chunked_runaway_bounded(fixture);

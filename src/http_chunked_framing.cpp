@@ -6,7 +6,11 @@ namespace ezlocalai {
 namespace {
 std::string trim_spaces(const std::string &value) {
     // Chunk-size lines are CRLF-delimited by their callers; a bare CR/LF
-    // inside the line is malformed framing, not whitespace to absorb.
+    // inside the line is malformed framing, not whitespace to absorb. Only
+    // spaces and tabs are trimmed here — and since parse_http_chunk_size
+    // validates every remaining byte against the hex/chunk-extension
+    // grammar (digits, a-f, and the ';' extension boundary), a stray CR or
+    // LF inside the size itself is rejected downstream rather than absorbed.
     const auto begin = value.find_first_not_of(" \t");
     if (begin == std::string::npos) {
         return "";
