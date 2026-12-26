@@ -811,7 +811,9 @@ private:
     void worker_heartbeat_loop();
     bool worker_router_post(const std::string &path, const std::string &body);
     std::map<std::string, std::string> worker_state_values() const;
-    std::string worker_registration_body() const;
+    // `baseline_out` receives the state snapshot serialized into the body,
+    // so the delta baseline and the registration are one atomic capture (F6).
+    std::string worker_registration_body(std::map<std::string, std::string> *baseline_out = nullptr) const;
     // `baseline_out` receives the full current state when set; it is only
     // committed as the acknowledged baseline after the POST succeeds.
     std::string worker_heartbeat_body(std::map<std::string, std::string> *baseline_out = nullptr) const;

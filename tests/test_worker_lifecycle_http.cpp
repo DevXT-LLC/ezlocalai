@@ -10,6 +10,7 @@
 
 #include <arpa/inet.h>
 #include <atomic>
+#include <mutex>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -77,6 +78,9 @@ struct TestServer {
     std::atomic<int> accepted{0};
     std::atomic<bool> running{true};
     std::function<std::string(const std::string &, int)> on_request;
+    // Close the FIRST accepted connection immediately after answering it —
+    // a deterministic idle keep-alive drop (FIN) for poison-pool controls.
+    bool close_first_after_answer = false;
     std::thread thread;
 
     int start(const std::function<std::string(const std::string &, int)> &handler) {
@@ -106,6 +110,7 @@ struct TestServer {
                         if (block.empty()) break;
                         const auto response = on_request ? on_request(block, index) : std::string();
                         if (!response.empty() && !write_all(fd, response)) break;
+                        if (close_first_after_answer && index == 1) break; // FIN the first pooled socket
                     }
                     close(fd);
                 }).detach();
@@ -170,16 +175,15 @@ void test_reuse_single_connection() {
 // ---------------------------------------------------------------------------
 void test_poisoned_pool_recovers() {
     TestServer server;
+    server.close_first_after_answer = true; // FIN the first pooled socket (hyper-style idle drop).
     auto port = server.start([](const std::string &, int) { return ok_response(false); });
     ezlocalai::WorkerLifecycleHttp channel;
     const auto first = channel.post(url_for(port), "/v1/router/register", "", "application/json", "{}", "test-agent", 5);
     check(first.transport_ok && first.status == 200, "poison_first_post_ok");
-    // Simulate the router dropping idle keep-alive sockets (hyper-style).
-    // The next reuse must not hang, fail spuriously, or hand the dead
-    // socket back to the pool.
+    std::this_thread::sleep_for(80ms); // let the FIN land before the reuse
     const auto second = channel.post(url_for(port), "/v1/router/heartbeat", "", "application/json", "{}", "test-agent", 5);
     check(second.transport_ok && second.status == 200, "poison_pool_recovery_succeeds");
-    check(server.accepted.load() >= 1, "poison_server_observed_traffic");
+    check(server.accepted.load() == 2, "poison_pool_forces_real_reconnect");
     server.stop();
 }
 
@@ -324,6 +328,18 @@ void test_single_owner_release() {
         channel.post(url_for(server.port), "/v1/router/heartbeat", "", "application/json", "{}", "test-agent", 5);
         server.stop();
     }
+    // F14: error-path teardown (server answers 503 then closes mid-exchange)
+    // exercises the same single-owner release on failure branches, where
+    // the old check only covered plain happy paths.
+    for (int i = 0; i < 10; ++i) {
+        TestServer server;
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 503 Gone\r\nContent-Length: 9999\r\nConnection: close\r\n\r\nx");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        channel.post(url_for(server.port), "/v1/router/heartbeat", "", "application/json", "{}", "test-agent", 1);
+        server.stop();
+    }
     check(open_fd_count() - baseline <= 1, "no_fd_leak_single_owner_release");
 }
 
@@ -382,14 +398,16 @@ struct TlsServer {
                         }
                         if (eof) break;
                         ++requests;
-                        const std::string response = ok_response(false);
-                        if (SSL_write(ssl, response.data(), static_cast<int>(response.size())) <= 0) break;
                         if (stall) {
-                            // Idle-open peer: hold the connection without
-                            // closing; the client must be deadline-bound.
+                            // Idle-open peer that NEVER answers (negative
+                            // control): hold the connection without closing
+                            // or writing; the client must fail only via the
+                            // total deadline, never hang.
                             while (running) std::this_thread::sleep_for(20ms);
                             break;
                         }
+                        const std::string response = ok_response(false);
+                        if (SSL_write(ssl, response.data(), static_cast<int>(response.size())) <= 0) break;
                     }
                     SSL_free(ssl);
                     close(fd);
@@ -430,27 +448,271 @@ void test_tls_reuse_and_idle_bound(const std::string &dir) {
     const auto start = std::chrono::steady_clock::now();
     const auto stalled = channel.post(url, "/v1/router/heartbeat", "Bearer key", "application/json", "{}", "test-agent", 1.0);
     const auto took = elapsed_ms(start);
-    check(took < 5000, "tls_idle_open_bounded_by_deadline");
-    (void)stalled; // The retry on a fresh socket may legitimately succeed; the
-                   // gate is the bound, not the verdict.
+    // Negative control: the peer never answers, so BOTH the pooled retry and
+    // the fresh-socket retry must fail via the 1.0 s total deadline — the
+    // exchange is bounded AND reported as failed (the old test asserted only
+    // an unbounded upper limit and ignored the verdict).
+    check(!stalled.transport_ok && stalled.status == 0, "tls_idle_open_exchange_fails");
+    check(took < 4000, "tls_idle_open_bounded_by_deadline");
+    // Fully tear down the never-answering peer before the TLS-RST gate.
+    server.stall = false;
+    std::this_thread::sleep_for(50ms);
     server.stop();
 }
 
 }
 
+// ---------------------------------------------------------------------------
+// F4 negative control: a \r\n\r\n delimiter split across two TCP reads. The
+// old header scan rewound only one byte, so the terminator spanning the read
+// boundary was skipped forever and the exchange ran to the deadline.
+// ---------------------------------------------------------------------------
+void test_split_header_delimiter() {
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address));
+    socklen_t length = sizeof(address);
+    getsockname(listener, reinterpret_cast<sockaddr *>(&address), &length);
+    listen(listener, 1);
+    std::thread server([listener]() {
+        const int fd = accept(listener, nullptr, nullptr);
+        if (fd < 0) return;
+        char chunk[4096];
+        recv(fd, chunk, sizeof(chunk), 0); // request line/headers arrive together
+        const std::string head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
+        const std::string tail = "\r\n{}";
+        write_all(fd, head);
+        std::this_thread::sleep_for(60ms); // split inside the delimiter
+        write_all(fd, tail);
+        std::this_thread::sleep_for(200ms);
+        close(fd);
+    });
+    ezlocalai::WorkerLifecycleHttp channel;
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = channel.post(url_for(ntohs(address.sin_port)), "/v1/router/heartbeat", "", "application/json", "{}", "test-agent", 3);
+    const auto took = elapsed_ms(start);
+    check(result.transport_ok && result.status == 200, "split_delimiter_exchange_ok");
+    check(took < 2500, "split_delimiter_no_deadline_stall");
+    server.join();
+    close(listener);
+}
+
+// ---------------------------------------------------------------------------
+// F3 negative control: a 2xx answer stands when the optional body is
+// truncated by an early close (fallback_http_request parity); a non-2xx
+// truncated body is still a failure.
+// ---------------------------------------------------------------------------
+void test_2xx_truncated_body_ok() {
+    TestServer server;
+    server.start([](const std::string &, int) {
+        return std::string("HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{}");
+    });
+    ezlocalai::WorkerLifecycleHttp channel;
+    const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+    check(result.transport_ok && result.status == 200, "2xx_truncated_body_acknowledged");
+    TestServer error_server;
+    error_server.start([](const std::string &, int) {
+        return std::string("HTTP/1.1 500 Fail\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{}");
+    });
+    const auto error_result = channel.post(url_for(error_server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+    check(!error_result.transport_ok, "non2xx_truncated_body_fails");
+    server.stop();
+    error_server.stop();
+}
+
+// ---------------------------------------------------------------------------
+// F3 redirect parity: 307 replays the POST, 303 flips to GET, an endless
+// loop fails at the 10-request cap (1 initial + 9 followed hops).
+// ---------------------------------------------------------------------------
+std::string redirect_response(int status, const std::string &location) {
+    return "HTTP/1.1 " + std::to_string(status) + " Redirect\r\nContent-Length: 0\r\nConnection: keep-alive\r\nLocation: "
+        + location + "\r\n\r\n";
+}
+
+void test_redirect_307_same_origin() {
+    std::mutex mutex;
+    std::vector<std::string> methods;
+    TestServer server;
+    auto port = server.start([&](const std::string &block, int) {
+        const auto line = block.substr(0, block.find("\r\n"));
+        std::lock_guard<std::mutex> lock(mutex);
+        methods.push_back(line.substr(0, line.find(' ')));
+        if (methods.size() == 1) return redirect_response(307, "/land");
+        return ok_response(false);
+    });
+    ezlocalai::WorkerLifecycleHttp channel;
+    const auto result = channel.post(url_for(port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+    check(result.transport_ok && result.status == 200, "redirect_307_followed");
+    check(methods.size() == 2 && methods[0] == "POST" && methods[1] == "POST", "redirect_307_replays_post");
+    server.stop();
+}
+
+void test_redirect_303_get() {
+    std::mutex mutex;
+    std::vector<std::string> methods;
+    TestServer server;
+    auto port = server.start([&](const std::string &block, int) {
+        const auto line = block.substr(0, block.find("\r\n"));
+        std::lock_guard<std::mutex> lock(mutex);
+        methods.push_back(line.substr(0, line.find(' ')));
+        if (methods.size() == 1) return redirect_response(303, "/land");
+        return ok_response(false);
+    });
+    ezlocalai::WorkerLifecycleHttp channel;
+    const auto result = channel.post(url_for(port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+    check(result.transport_ok && result.status == 200, "redirect_303_followed");
+    check(methods.size() == 2 && methods[0] == "POST" && methods[1] == "GET", "redirect_303_flips_to_get");
+    server.stop();
+}
+
+void test_redirect_loop_capped() {
+    std::atomic<int> requests{0};
+    TestServer server;
+    auto port = server.start([&](const std::string &, int) {
+        ++requests;
+        return redirect_response(307, "/loop");
+    });
+    ezlocalai::WorkerLifecycleHttp channel;
+    const auto result = channel.post(url_for(port), "/v1/router/register", "", "application/json", "{}", "test-agent", 5);
+    check(!result.transport_ok, "redirect_loop_fails");
+    check(requests.load() == 10, "redirect_loop_cap_matches_reference");
+    server.stop();
+}
+
+// ---------------------------------------------------------------------------
+// F10/F1 negative controls: malformed Content-Length, obs-fold continuation,
+// unsupported response version, and header-injection fields must be rejected,
+// not absorbed.
+// ---------------------------------------------------------------------------
+void test_malformed_framing_rejections() {
+    TestServer bad_length;
+    bad_length.start([](const std::string &, int) {
+        return std::string("HTTP/1.1 200 OK\r\nContent-Length: twelve\r\nConnection: keep-alive\r\n\r\n{}");
+    });
+    ezlocalai::WorkerLifecycleHttp channel;
+    const auto length_result = channel.post(url_for(bad_length.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+    check(!length_result.transport_ok, "malformed_content_length_rejected");
+    bad_length.stop();
+
+    TestServer obs_fold;
+    obs_fold.start([](const std::string &, int) {
+        return std::string("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\tobs: folded\r\nConnection: keep-alive\r\n\r\n{}");
+    });
+    const auto fold_result = channel.post(url_for(obs_fold.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+    check(!fold_result.transport_ok, "obs_fold_header_rejected");
+    obs_fold.stop();
+
+    TestServer junk_version;
+    junk_version.start([](const std::string &, int) {
+        return std::string("HTTP/0.9 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    });
+    const auto version_result = channel.post(url_for(junk_version.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+    check(!version_result.transport_ok, "unsupported_version_rejected");
+    junk_version.stop();
+
+    // A router key smuggled with CR LF must be rejected before any socket
+    // write (header-injection guard on the reused connection). No connect is
+    // attempted, so any port works.
+    const auto injection_result = channel.post(url_for(1), "/v1/router/register", "Bearer k\r\nX-Evil: 1", "application/json", "{}", "test-agent", 1);
+    check(!injection_result.transport_ok && injection_result.error.find("illegal control") != std::string::npos,
+          "header_injection_field_rejected");
+}
+
+// ---------------------------------------------------------------------------
+// F2/F5 negative control: TLS teardown of a pooled connection whose peer
+// vanished (RST). Under SIGPIPE=SIG_DFL (set in main) an unguarded
+// SSL_shutdown write on a reset socket kills the whole test process — the
+// death IS the failing control; survival to the next line is the pass.
+// ---------------------------------------------------------------------------
+void test_tls_rst_teardown(const std::string &dir) {
+    struct TlsHoldRstServer {
+        int listener = -1, port = 0;
+        SSL_CTX *ctx = nullptr;
+        std::thread thread;
+        std::atomic<bool> hold{true};
+        void start(const std::string &d) {
+            listener = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            a.sin_port = 0;
+            bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof(a));
+            socklen_t length = sizeof(a);
+            getsockname(listener, reinterpret_cast<sockaddr *>(&a), &length);
+            port = ntohs(a.sin_port);
+            listen(listener, 1);
+            ctx = SSL_CTX_new(TLS_server_method());
+            SSL_CTX_use_certificate_chain_file(ctx, (d + "/server.crt").c_str());
+            SSL_CTX_use_PrivateKey_file(ctx, (d + "/server.key").c_str(), SSL_FILETYPE_PEM);
+            thread = std::thread([this]() {
+                const int fd = accept(listener, nullptr, nullptr);
+                if (fd < 0) return;
+                SSL *ssl = SSL_new(ctx);
+                SSL_set_fd(ssl, fd);
+                if (SSL_accept(ssl) <= 0) { SSL_free(ssl); close(fd); return; }
+                char buf[4096];
+                SSL_read(ssl, buf, sizeof(buf)); // consume the request
+                // Answer 200 keep-alive so the client pools the socket, hold
+                // it idle briefly, then kill it with a forced-RST close.
+                const std::string response = ok_response(false);
+                SSL_write(ssl, response.data(), static_cast<int>(response.size()));
+                while (hold) std::this_thread::sleep_for(20ms);
+                const linger dead{1, 0};
+                setsockopt(fd, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char *>(&dead), sizeof(dead));
+                SSL_free(ssl);
+                close(fd);
+            });
+        }
+        void reset_now() { hold = false; }
+        void stop() {
+            hold = false;
+            if (thread.joinable()) thread.join();
+            if (ctx) SSL_CTX_free(ctx);
+            if (listener >= 0) close(listener);
+            listener = -1;
+        }
+    };
+    setenv("SSL_CERT_FILE", (dir + "/server.crt").c_str(), 1);
+    TlsHoldRstServer server;
+    server.start(dir);
+    const std::string url = "https://127.0.0.1:" + std::to_string(server.port) + "/";
+    ezlocalai::WorkerLifecycleHttp channel;
+    const auto first = channel.post(url, "/v1/router/heartbeat", "Bearer key", "application/json", "{}", "test-agent", 5);
+    check(first.transport_ok && first.status == 200, "tls_rst_pool_seeded");
+    server.reset_now(); // RST the idle pooled socket right now.
+    std::this_thread::sleep_for(100ms); // let the RST land in the kernel
+    // No reuse POST in between: clear() destroys the pooled SSL object whose
+    // fd is reset. Without the masked SSL_shutdown the process dies by
+    // SIGPIPE here; reaching the next line IS the negative control passing.
+    channel.clear();
+    check(true, "tls_reset_teardown_survived_sigpipe_dfl");
+    server.stop();
+    unsetenv("SSL_CERT_FILE"); // do not leak the trust anchor into later runs
+}
+
 int main(int argc, char **argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0); // unbuffered: crash points stay visible
     signal(SIGPIPE, SIG_DFL); // A guard failure must kill the test loudly.
     const std::string fixture = argc > 1 ? argv[1] : "";
     test_reuse_single_connection();
     test_poisoned_pool_recovers();
     test_server_close_never_reused();
     test_sigpipe_guard();
+    test_split_header_delimiter();
+    test_2xx_truncated_body_ok();
+    test_redirect_307_same_origin();
+    test_redirect_303_get();
+    test_redirect_loop_capped();
+    test_malformed_framing_rejections();
     test_chunked_framing_pure();
     test_chunked_runaway_bounded(fixture);
     test_cancellation_deadline();
     test_single_owner_release();
     if (!fixture.empty()) {
         test_tls_reuse_and_idle_bound(fixture);
+        test_tls_rst_teardown(fixture);
     } else {
         std::printf("SKIP tls_reuse (fixture directory missing)\n");
         ++failures; // The ctest target always passes the fixture directory.

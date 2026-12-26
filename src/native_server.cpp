@@ -12308,6 +12308,13 @@ void NativeServer::stop_worker_heartbeat() {
         }
         worker_heartbeat_thread_.join();
     }
+    // F11: the heartbeat thread owned both; release the pooled socket and
+    // the delta baseline so nothing dangles across stop/start cycles.
+    worker_lifecycle_channel_.clear();
+    {
+        std::lock_guard<std::mutex> lock(worker_heartbeat_mutex_);
+        worker_heartbeat_baseline_.clear();
+    }
 }
 
 bool NativeServer::worker_router_post(const std::string &path, const std::string &body) {
@@ -12449,13 +12456,19 @@ std::string NativeServer::worker_state_json() const {
     return json_object_from_values(worker_state_values());
 }
 
-std::string NativeServer::worker_registration_body() const {
-    auto values = top_level_json_object_values(worker_state_json());
+std::string NativeServer::worker_registration_body(std::map<std::string, std::string> *baseline_out) const {
+    // F6: one probe feeds both the registration body and (on ack) the delta
+    // baseline, so the router can never store a different snapshot than the
+    // worker believes it sent. Serialization is byte-identical to the prior
+    // worker_state_json() -> top_level_json_object_values() round trip.
+    const auto state = worker_state_values();
+    auto values = top_level_json_object_values(json_object_from_values(state));
     values["worker_id"] = "\"" + json_escape(worker_heartbeat_id_) + "\"";
     values["label"] = "\"" + json_escape(worker_heartbeat_label_) + "\"";
     values["url"] = "\"" + json_escape(worker_heartbeat_url_) + "\"";
     values["port"] = std::to_string(worker_heartbeat_port_);
     values["api_key"] = "\"" + json_escape(config_.api_key) + "\"";
+    if (baseline_out) *baseline_out = std::move(state);
     return json_object_from_values(values);
 }
 
@@ -12469,11 +12482,22 @@ std::string NativeServer::worker_heartbeat_body(std::map<std::string, std::strin
     // only acknowledged when the POST itself succeeds (see below).
     std::map<std::string, std::string> payload;
     if (worker_heartbeat_delta_enabled_) {
-        payload = worker_state_delta_values(worker_heartbeat_baseline_, values);
+        std::map<std::string, std::string> baseline_snapshot;
+        {
+            // F17: read under the same mutex that guards every write.
+            std::lock_guard<std::mutex> lock(worker_heartbeat_mutex_);
+            baseline_snapshot = worker_heartbeat_baseline_;
+        }
+        payload = worker_state_delta_values(baseline_snapshot, values);
+        // F1: worker_id is a router-contract requirement on every beat and
+        // must never be treated as "unchanged" and elided (the router answers
+        // a beat without it with 400 and the worker would thrash re-register).
+        const auto identity = values.find("worker_id");
+        if (identity != values.end()) payload["worker_id"] = identity->second;
     } else {
         payload = values;
     }
-    if (baseline_out) *baseline_out = values;
+    if (baseline_out) *baseline_out = std::move(values);
     return json_object_from_values(payload);
 }
 
@@ -12491,10 +12515,9 @@ void NativeServer::worker_heartbeat_loop() {
             // stops for one failed probe. Retry with backoff instead of
             // leaving the worker permanently unregistered.
             try {
-                body = worker_registration_body();
-                // The registration snapshot is the delta baseline: later
-                // beats may omit fields the router already stores.
-                pending_baseline = worker_state_values();
+                // F6: the exact snapshot serialized into the registration
+                // body doubles as the delta baseline (single probe).
+                body = worker_registration_body(&pending_baseline);
             }
             catch (const std::exception &error) {
                 std::cerr << "[Heartbeat] Registration state collection failed: " << error.what() << "\n";

@@ -1,6 +1,7 @@
 #ifndef EZLOCALAI_HTTP_CHUNKED_FRAMING_HPP
 #define EZLOCALAI_HTTP_CHUNKED_FRAMING_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -71,6 +72,10 @@ public:
             phase_ = chunk_size_ == 0 ? Phase::Trailers : Phase::Data;
         }
     }
+
+    // Bytes of the cumulative encoded view fully consumed by the framing
+    // state machine (points past the terminal terminator when Complete).
+    size_t consumed() const { return position_; }
 
 private:
     enum class Phase { Size, Data, Trailers, Complete, Malformed };
