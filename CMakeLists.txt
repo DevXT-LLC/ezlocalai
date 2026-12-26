@@ -85,6 +85,9 @@ add_library(ezlocalai_native
     src/worker_models.cpp
     src/runtime_version.cpp
     src/worker_heartbeat.cpp
+    src/worker_lifecycle_http.cpp
+    src/worker_heartbeat_delta.cpp
+    src/http_chunked_framing.cpp
     src/tunnel_websocket.cpp
     src/tunnel_connection.cpp
     src/voice_conversion.cpp
@@ -330,6 +333,14 @@ add_executable(test_worker_heartbeat tests/test_worker_heartbeat.cpp src/worker_
 target_include_directories(test_worker_heartbeat PRIVATE include)
 target_link_libraries(test_worker_heartbeat PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
 add_test(NAME worker_heartbeat_reference COMMAND test_worker_heartbeat ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worker_heartbeat_cases.json)
+add_executable(test_worker_lifecycle_http tests/test_worker_lifecycle_http.cpp)
+target_link_libraries(test_worker_lifecycle_http PRIVATE ezlocalai_native)
+add_test(NAME worker_lifecycle_http COMMAND test_worker_lifecycle_http ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/lifecycle_tls)
+set_tests_properties(worker_lifecycle_http PROPERTIES TIMEOUT 60)
+add_executable(test_worker_heartbeat_delta tests/test_worker_heartbeat_delta.cpp)
+target_link_libraries(test_worker_heartbeat_delta PRIVATE ezlocalai_native)
+add_test(NAME worker_heartbeat_delta COMMAND test_worker_heartbeat_delta)
+set_tests_properties(worker_heartbeat_delta PROPERTIES TIMEOUT 30)
 add_executable(test_worker_heartbeat_http tests/test_worker_heartbeat_http.cpp)
 target_link_libraries(test_worker_heartbeat_http PRIVATE ezlocalai_native nlohmann_json::nlohmann_json)
 add_test(NAME worker_heartbeat_http COMMAND test_worker_heartbeat_http ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worker_heartbeat_http_cases.json)
@@ -1901,6 +1912,8 @@ if(TARGET test_ltx_norm AND TARGET ezlocalai-tts)
         test_media_engine
         test_ltx_runtime
         test_core
+        test_worker_lifecycle_http
+        test_worker_heartbeat_delta
         test_http_stream_socket
         test_request_gzip_codec
         test_request_gzip_http
