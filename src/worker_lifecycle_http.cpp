@@ -13,6 +13,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -79,6 +80,21 @@ std::string trimmed(const std::string &value) {
     return value.substr(begin, value.find_last_not_of(" \t") - begin + 1);
 }
 
+// Split a comma-separated token list (Transfer-Encoding, Connection) into
+// trimmed tokens so callers get exact token semantics instead of substring
+// probes that match lookalikes.
+std::vector<std::string> split_csv_tokens(const std::string &value) {
+    std::vector<std::string> tokens;
+    size_t begin = 0;
+    for (;;) {
+        const auto comma = value.find(',', begin);
+        tokens.push_back(trimmed(value.substr(begin, comma == std::string::npos ? std::string::npos : comma - begin)));
+        if (comma == std::string::npos) break;
+        begin = comma + 1;
+    }
+    return tokens;
+}
+
 bool host_is_ip_address(const std::string &host) {
     in_addr v4{};
     in6_addr v6{};
@@ -119,13 +135,6 @@ bool parse_lifecycle_headers(const std::string &block, std::vector<LifecycleHead
     return true;
 }
 
-std::string header_value(const std::vector<LifecycleHeader> &headers, const std::string &name) {
-    for (const auto &entry : headers) {
-        if (entry.name == name) return entry.value;
-    }
-    return {};
-}
-
 // One socket plus its optional TLS session. Every handle is released exactly
 // once, in this destructor, and nothing outside the class ever closes the fd
 // or frees the SSL objects: double-close and descriptor leaks are structural
@@ -147,7 +156,29 @@ public:
             sigaddset(&blocked, SIGPIPE);
             sigset_t previous;
             const bool masked = pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0;
+            // Blocking alone is not enough: a SIGPIPE raised during the
+            // shutdown stays pending and is delivered the instant the mask
+            // is restored (measured on this host: bare mask/restore dies on
+            // an RST teardown with exit 141; mask + drain survives). Skip
+            // the drain when SIGPIPE was ALREADY pending before the mask —
+            // that one belongs to the application's handler, not to this
+            // destructor.
+            bool skip_drain = false;
+            if (masked) {
+                sigset_t pending_before;
+                sigemptyset(&pending_before);
+                sigpending(&pending_before);
+                skip_drain = sigismember(&pending_before, SIGPIPE) != 0;
+            }
             SSL_shutdown(ssl_);
+            if (masked && !skip_drain) {
+                // Consume only the SIGPIPE this destructor's own write may
+                // have generated: the drain runs while still blocked, before
+                // the mask restore, so no application signal is swallowed.
+                struct timespec immediate = {0, 0};
+                siginfo_t info;
+                while (sigtimedwait(&blocked, &info, &immediate) >= 0) {}
+            }
             if (masked) pthread_sigmask(SIG_SETMASK, &previous, nullptr);
             SSL_free(ssl_);
             ssl_ = nullptr;
@@ -201,8 +232,17 @@ public:
         if (!ssl_) { *error = "Failed to create lifecycle TLS connection"; return false; }
         auto tls_host = host;
         while (!tls_host.empty() && tls_host.back() == '.') tls_host.pop_back();
+        if (tls_host.empty() && !host_is_ip_address(host)) {
+            // An all-label host ("." / "...") trims to nothing and would be
+            // pinned to an empty verification identity — refuse it outright.
+            *error = "Lifecycle TLS host is not verifiable";
+            return false;
+        }
         if (!host_is_ip_address(tls_host)) {
-            SSL_set_tlsext_host_name(ssl_, tls_host.c_str());
+            if (!SSL_set_tlsext_host_name(ssl_, tls_host.c_str())) {
+                *error = "Failed to set the lifecycle TLS SNI";
+                return false;
+            }
             if (X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl_), tls_host.c_str(), 0) != 1) {
                 *error = "Failed to pin the lifecycle TLS hostname";
                 return false;
@@ -211,7 +251,10 @@ public:
             *error = "Failed to pin the lifecycle TLS IP address";
             return false;
         }
-        SSL_set_fd(ssl_, fd_);
+        if (!SSL_set_fd(ssl_, fd_)) {
+            *error = "Failed to attach the lifecycle socket to TLS";
+            return false;
+        }
         if (!http_tls_connect(ssl_, fd_, deadline)) {
             *error = "Failed to establish TLS connection to router";
             return false;
@@ -250,7 +293,7 @@ std::unique_ptr<LifecycleConnection> connect_lifecycle(const HttpUrl &parsed,
         return nullptr;
     }
     for (addrinfo *item = resolved.addresses.get(); item; item = item->ai_next) {
-        const int fd = socket(item->ai_family, item->ai_socktype, item->ai_protocol);
+        const int fd = socket(item->ai_family, item->ai_socktype | SOCK_CLOEXEC, item->ai_protocol);
         if (fd < 0) continue;
         const int on = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
@@ -313,10 +356,16 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
     }
 
     std::string buffer;
+    bool peer_eof = false;
     auto read_more = [&]() -> bool {
         char chunk[4096];
         const auto count = http_read(connection.fd(), connection.ssl(), chunk, sizeof(chunk), deadline);
-        if (count <= 0) return false; // 0 = peer EOF, <0 = deadline/socket error.
+        if (count <= 0) {
+            // 0 = peer EOF (clean stream end), <0 = deadline/socket error;
+            // callers treat the two differently on 2xx answers.
+            peer_eof = count == 0;
+            return false;
+        }
         buffer.append(chunk, static_cast<size_t>(count));
         return true;
     };
@@ -372,8 +421,15 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
         const auto consumed = header_end + 4;
         buffer.erase(0, consumed);
         if (status >= 100 && status < 200) {
-            // Informational responses do not end the exchange; bound them so
-            // a 1xx dribble cannot consume the whole POST deadline.
+            // Only the defined provisional responses continue the exchange;
+            // a 101 Switching Protocols (or any other non-provisional 1xx)
+            // is meaningless on this channel and must not be skipped as a
+            // preamble. Bound provisional dribbles so they cannot consume
+            // the whole POST deadline.
+            if (status != 100 && status != 102 && status != 103) {
+                outcome.error = "Non-provisional informational lifecycle response";
+                return outcome;
+            }
             if (++informational > 10) {
                 outcome.error = "Too many informational lifecycle responses";
                 return outcome;
@@ -394,12 +450,39 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
     // match (F10).
     bool server_close = false;
     bool chunked = false;
+    bool transfer_encoding_seen = false;
+    bool encoding_trusted = true;
     std::vector<std::string> length_values;
     for (const auto &entry : headers) {
         const std::string value = lower_copy(entry.value);
-        if (entry.name == "connection" && value.find("close") != std::string::npos) server_close = true;
-        if (entry.name == "transfer-encoding" && value.find("chunked") != std::string::npos) chunked = true;
-        if (entry.name == "content-length") length_values.push_back(trimmed(entry.value));
+        if (entry.name == "connection") {
+            // Exact token semantics: only the "close" token counts.
+            for (const auto &token : split_csv_tokens(value)) {
+                if (token == "close") server_close = true;
+            }
+        } else if (entry.name == "transfer-encoding") {
+            transfer_encoding_seen = true;
+            // RFC 9112: only the exact single "chunked" transfer-coding may
+            // be honored here. Any list (gzip,chunked / chunked,gzip), an
+            // unknown coding, or a lookalike such as "xchunked" is framing
+            // this channel cannot prove — the old substring probe matched
+            // all of them.
+            const auto tokens = split_csv_tokens(value);
+            encoding_trusted = tokens.size() == 1 && tokens[0] == "chunked";
+            chunked = encoding_trusted;
+        } else if (entry.name == "content-length") {
+            length_values.push_back(trimmed(entry.value));
+        }
+    }
+    if (transfer_encoding_seen && !chunked) {
+        outcome.error = "Untrustworthy Transfer-Encoding in lifecycle response";
+        return outcome;
+    }
+    if (chunked && !length_values.empty()) {
+        // Transfer-Encoding together with Content-Length is an ambiguous,
+        // smuggling-capable framing (RFC 9112 §6.3): reject it outright.
+        outcome.error = "Conflicting Transfer-Encoding and Content-Length in lifecycle response";
+        return outcome;
     }
     std::string location;
     for (const auto &entry : headers) {
@@ -420,7 +503,9 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
         }
     }
     const std::string length_text = length_values.empty() ? std::string() : length_values.front();
-    const bool has_length_header = !length_text.empty();
+    // An EMPTY Content-Length field is malformed framing, not "absent":
+    // absence is the absence of the field itself, tracked via length_values.
+    const bool has_length_header = !length_values.empty();
     size_t content_length = 0;
     const bool length_ok = parse_content_length_decimal(length_text, &content_length);
     if (has_length_header && !length_ok) {
@@ -437,8 +522,12 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
     // F8: 204/304 never carry a body — framing them to EOF would block a
     // keep-alive connection until the deadline for no reason.
     if (status == 204 || status == 304) {
+        // Never reusable when the framing is unproven: reuse requires the
+        // receive buffer to hold nothing past the headers (no contradictory
+        // Content-Length body and no pipelined trailing bytes).
+        const bool clean = buffer.empty() && (!has_length_header || content_length == 0);
         outcome.transport_ok = true;
-        outcome.reusable = !server_close && version == "HTTP/1.1";
+        outcome.reusable = !server_close && version == "HTTP/1.1" && clean;
         return outcome;
     }
 
@@ -459,6 +548,15 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
                 return outcome;
             }
             if (!read_more()) {
+                if (status >= 200 && status < 300 && peer_eof) {
+                    // F3 parity for chunked answers: a 2xx stands once its
+                    // headers arrived even when the peer cleanly ended the
+                    // stream early; the stream is not reusable. A DEADLINE
+                    // expiry (peer_eof false) is the runaway-encoder case
+                    // and stays a failure — that is the F9 guard's job.
+                    outcome.transport_ok = true;
+                    return outcome;
+                }
                 outcome.error = "Connection closed before chunked lifecycle response completed";
                 return outcome;
             }
@@ -498,6 +596,12 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
         char chunk[4096];
         const auto got = http_read(connection.fd(), connection.ssl(), chunk, sizeof(chunk), deadline);
         if (got < 0) {
+            if (status >= 200 && status < 300) {
+                // F3 parity for unframed answers: a 2xx stands once its
+                // headers arrived even when the optional body read fails.
+                outcome.transport_ok = true;
+                return outcome;
+            }
             outcome.error = "Failed reading unframed lifecycle response";
             return outcome;
         }
@@ -521,15 +625,17 @@ bool parse_content_length_decimal(const std::string &value, size_t *out) {
     return true;
 }
 
-// True when the pooled socket is provably dead or has been idle too long.
-// Deliberately avoids SSL_pending-style engine probes: for plain sockets a
-// readable-with-EOF readiness hit is conclusive; for TLS the next
-// deadline-bound write/read reports peer close instead.
+// True when the pooled socket is provably dead, holds undelivered decrypted
+// TLS bytes, or has been idle too long. poll(fd) alone cannot see records
+// OpenSSL already decrypted but has not handed up, so SSL_has_pending (3.x)
+// closes that blind spot; plain sockets rely on readiness flags, which are
+// conclusive for the FIN/RST states here.
 bool pooled_connection_stale(const LifecycleConnection &connection, double idle_seconds) {
     if (idle_seconds >= kMaxIdleSeconds) return true;
     pollfd probe{connection.fd(), POLLIN | POLLERR | POLLHUP | POLLNVAL, 0};
     const auto ready = poll(&probe, 1, 0);
-    if (ready <= 0) return false; // Timeout or poll error: assume healthy.
+    if (ready < 0) return true;  // poll error: socket state is unknowable.
+    if (ready == 0) return false; // No readiness: only the flags below decide.
     // F7: an error/hangup flag means the socket is done — including TLS,
     // where the old code blindly returned "healthy" on POLLERR|POLLHUP.
     if (probe.revents & (POLLERR | POLLHUP | POLLNVAL)) return true;
@@ -540,6 +646,12 @@ bool pooled_connection_stale(const LifecycleConnection &connection, double idle_
         // exchange — discard and reconnect instead.
         return true;
     }
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    // Bytes OpenSSL already decrypted but not yet handed to the application
+    // are invisible to poll(fd); a pooled TLS socket holding them is
+    // desynchronized for the next exchange.
+    if (connection.ssl() && SSL_has_pending(connection.ssl())) return true;
+#endif
     return false;
 }
 
@@ -562,7 +674,19 @@ void WorkerLifecycleHttp::clear() {
 // Request-line and header values travel on a reused keep-alive connection, so
 // any CR/LF/NUL in them could split the request or inject headers.
 bool lifecycle_value_is_sendable(const std::string &value) {
-    return value.find_first_of("\r\n\0") == std::string::npos;
+    // find_first_of with a C-string stops at the NUL terminator, so the
+    // embedded-NUL case must use std::string::find (which honours the
+    // string's own length). CR/LF/NUL are header-injection vectors; spaces
+    // are legal inside header VALUES ("Bearer <token>") but never inside a
+    // request target, which lifecycle_target_is_sendable checks separately.
+    return value.find('\r') == std::string::npos && value.find('\n') == std::string::npos
+        && value.find('\0') == std::string::npos;
+}
+
+// The request target rides on the request line of a reused keep-alive
+// connection: a space would split it into method/target junk.
+bool lifecycle_target_is_sendable(const std::string &path) {
+    return lifecycle_value_is_sendable(path) && path.find(' ') == std::string::npos;
 }
 
 LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
@@ -582,7 +706,7 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
     if (parsed.scheme != "http" && parsed.scheme != "https") {
         return {false, 0, "Lifecycle URL is not a supported http:// or https:// URL"};
     }
-    if (!lifecycle_value_is_sendable(path) || !lifecycle_value_is_sendable(authorization)
+    if (!lifecycle_target_is_sendable(path) || !lifecycle_value_is_sendable(authorization)
         || !lifecycle_value_is_sendable(content_type) || !lifecycle_value_is_sendable(user_agent)) {
         return {false, 0, "Lifecycle request field contains illegal control characters"};
     }
@@ -590,19 +714,32 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
     // Authorization header is passed (and is stripped from the wire URL).
     std::string header_authorization = authorization;
     if (header_authorization.empty()) {
-        if (const auto credentials = parsed.credentials()) {
-            const std::string bytes = credentials->first + ":" + credentials->second;
-            header_authorization = "Basic " + base64_encode_bytes(
-                reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size());
+        // HttpUrl::credentials() throws std::invalid_argument on a decoded
+        // username containing ':' or on non-Latin-1 bytes — guard it so
+        // malformed userinfo is a clean failure, never an uncaught throw.
+        try {
+            if (const auto credentials = parsed.credentials()) {
+                const std::string bytes = credentials->first + ":" + credentials->second;
+                header_authorization = "Basic " + base64_encode_bytes(
+                    reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size());
+            }
+        } catch (const std::exception &) {
+            return {false, 0, "Lifecycle URL userinfo is not usable for Basic auth"};
         }
     }
     if (!lifecycle_value_is_sendable(header_authorization)) {
         return {false, 0, "Lifecycle request field contains illegal control characters"};
     }
+    if (!std::isfinite(total_seconds)) {
+        // +inf/-inf/NaN would throw or disable the timer inside
+        // http_total_deadline (its contract: positive infinity is invalid).
+        return {false, 0, "Lifecycle request timeout must be finite"};
+    }
     const HttpDeadline deadline(total_seconds > 0 ? total_seconds : kDefaultTimeoutSeconds, true, cancelled);
     std::string method = "POST";
     std::string request_body = body;
     std::string request_content_type = content_type;
+    bool first_hop = true; // The caller's path joins onto the first URL only.
 
     for (int redirect = 0;; ++redirect) {
     const std::string origin = parsed.scheme + "://" + parsed.host + ":" + std::to_string(parsed.port());
@@ -615,7 +752,10 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
     // Join `path` onto the URL path normalizing a single separator, keeping
     // any query string re-attached (no double slashes, no path-after-query).
     std::string joined_path = parsed.path;
-    if (!path.empty()) {
+    // F3: a redirect Location already names its target; joining the caller's
+    // path onto every hop corrupted redirects (POST /land/v1/router/register)
+    // because the joined path was re-appended from hop 1 onward.
+    if (first_hop && !path.empty()) {
         if (joined_path.empty() && path.front() != '/') joined_path = "/" + path;
         else if (!joined_path.empty() && joined_path.back() == '/' && path.front() == '/') joined_path += path.substr(1);
         else joined_path += path;
@@ -624,6 +764,7 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
     target_url.path = joined_path;
     target_url.remove_credentials();
     const std::string target = target_url.request_target();
+    first_hop = false;
 
     for (int attempt = 0; attempt < 2; ++attempt) {
         bool used_pooled = false;
@@ -656,7 +797,9 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
                 && !outcome.location.empty()) {
                 HttpUrl next;
                 try {
-                    next = parsed.resolve(outcome.location);
+                    // Resolve against the current target (joined path
+                    // included), not the original parsed URL.
+                    next = target_url.resolve(outcome.location);
                     next.require_http();
                 } catch (const std::exception &) {
                     return {true, status, std::string()};
@@ -665,7 +808,12 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
                 if (status == 303 || status == 301 || status == 302) {
                     method = "GET";
                     request_body.clear();
-                    if (request_content_type.rfind("multipart/", 0) == 0) request_content_type.clear();
+                    const auto type = lower_copy(request_content_type);
+                    if (type.rfind("multipart/", 0) == 0 || type.rfind("application/", 0) == 0) {
+                        // The downgraded GET carries no entity; clear the
+                        // entity Content-Type too (case-insensitively).
+                        request_content_type.clear();
+                    }
                 }
                 const bool same_origin = parsed.same_origin(next);
                 if (!same_origin) header_authorization.clear();

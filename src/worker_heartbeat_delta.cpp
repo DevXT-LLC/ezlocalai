@@ -15,4 +15,12 @@ std::map<std::string, std::string> worker_state_delta_values(
     return delta;
 }
 
+void pin_worker_heartbeat_identity(
+    std::map<std::string, std::string> *payload,
+    const std::map<std::string, std::string> &state) {
+    if (!payload) return;
+    const auto identity = state.find("worker_id");
+    if (identity != state.end()) payload->insert_or_assign("worker_id", identity->second);
+}
+
 }

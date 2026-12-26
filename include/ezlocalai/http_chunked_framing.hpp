@@ -56,6 +56,12 @@ public:
             }
             if (phase_ == Phase::Trailers) {
                 if (end == position_) {
+                    // Step past the terminal CRLF before completing: without
+                    // this, consumed() sits 2 bytes short of the encoded
+                    // stream and every chunked response looks like it carries
+                    // trailing garbage, killing keep-alive reuse for all of
+                    // them (the pooled-socket trailing check compares sizes).
+                    position_ = end + 2;
                     phase_ = Phase::Complete;
                     return ChunkedDecodeResult::Complete;
                 }

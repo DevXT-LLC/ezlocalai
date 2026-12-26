@@ -5,11 +5,13 @@
 namespace ezlocalai {
 namespace {
 std::string trim_spaces(const std::string &value) {
-    const auto begin = value.find_first_not_of(" \t\r\n");
+    // Chunk-size lines are CRLF-delimited by their callers; a bare CR/LF
+    // inside the line is malformed framing, not whitespace to absorb.
+    const auto begin = value.find_first_not_of(" \t");
     if (begin == std::string::npos) {
         return "";
     }
-    const auto end = value.find_last_not_of(" \t\r\n");
+    const auto end = value.find_last_not_of(" \t");
     return value.substr(begin, end - begin + 1);
 }
 }

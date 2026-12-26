@@ -12461,7 +12461,7 @@ std::string NativeServer::worker_registration_body(std::map<std::string, std::st
     // baseline, so the router can never store a different snapshot than the
     // worker believes it sent. Serialization is byte-identical to the prior
     // worker_state_json() -> top_level_json_object_values() round trip.
-    const auto state = worker_state_values();
+    auto state = worker_state_values(); // move-eligible: serialized, then moved to the baseline
     auto values = top_level_json_object_values(json_object_from_values(state));
     values["worker_id"] = "\"" + json_escape(worker_heartbeat_id_) + "\"";
     values["label"] = "\"" + json_escape(worker_heartbeat_label_) + "\"";
@@ -12492,8 +12492,7 @@ std::string NativeServer::worker_heartbeat_body(std::map<std::string, std::strin
         // F1: worker_id is a router-contract requirement on every beat and
         // must never be treated as "unchanged" and elided (the router answers
         // a beat without it with 400 and the worker would thrash re-register).
-        const auto identity = values.find("worker_id");
-        if (identity != values.end()) payload["worker_id"] = identity->second;
+        pin_worker_heartbeat_identity(&payload, values);
     } else {
         payload = values;
     }
