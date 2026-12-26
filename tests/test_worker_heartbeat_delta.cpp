@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 
+using ezlocalai::pin_worker_heartbeat_elided_extra;
 using ezlocalai::pin_worker_heartbeat_identity;
 using ezlocalai::worker_state_delta_values;
 
@@ -69,6 +70,39 @@ int main() {
         auto missing = worker_state_delta_values({}, {{"queue_depth","\"1\""}});
         pin_worker_heartbeat_identity(&missing, {{"queue_depth","\"1\""}});
         check(missing.count("worker_id") == 0, "pin_absent_id_not_fabricated");
+    }
+    {
+        // Post-r5 router contract control: apply_heartbeat_payload revokes
+        // extra.http_request_encodings on any beat whose extra lacks the key,
+        // so a delta that elides an UNCHANGED extra must be corrected by the
+        // elided-extra pin (minimal extra carrying the CURRENT encodings;
+        // the router merges extra per key so other keys survive).
+        const std::map<std::string,std::string> baseline{{"worker_id","\"abc\""},{"extra","{\"http_request_encodings\":[\"gzip\"],\"loaded_llms\":[\"m\"]}"}};
+        const std::map<std::string,std::string> current{{"worker_id","\"abc\""},{"extra","{\"http_request_encodings\":[\"gzip\"],\"loaded_llms\":[\"m\"]}"},{"queue_depth","\"2\""}};
+        auto delta = worker_state_delta_values(baseline, current);
+        check(delta.count("extra") == 0, "pin_control_delta_elides_unchanged_extra");
+        // Mirror the beat assembly: identity pin first, then elided-extra pin.
+        pin_worker_heartbeat_identity(&delta, current);
+        const std::string fragment = "[\"gzip\"]";
+        pin_worker_heartbeat_elided_extra(&delta, fragment);
+        check(delta.at("extra") == "{\"http_request_encodings\":[\"gzip\"]}", "pin_restores_minimal_encodings_extra");
+        check(delta.size() == 3, "pin_adds_only_extra");
+        // When the delta DID send extra (it changed), the pin must not
+        // overwrite the full object.
+        const std::map<std::string,std::string> changed_current{{"worker_id","\"abc\""},{"extra","{\"http_request_encodings\":[],\"x\":1}"}};
+        auto changed = worker_state_delta_values({}, changed_current);
+        const auto before = changed.at("extra");
+        pin_worker_heartbeat_elided_extra(&changed, fragment);
+        check(changed.at("extra") == before, "pin_preserves_sent_extra");
+        // A cold baseline already carries extra; pin must not duplicate it.
+        auto cold = worker_state_delta_values({}, current);
+        const auto cold_extra = cold.at("extra");
+        pin_worker_heartbeat_elided_extra(&cold, fragment);
+        check(cold.at("extra") == cold_extra && cold.count("extra") == 1, "pin_cold_baseline_extra_stable");
+        // No encodings member / empty fragment: nothing fabricated.
+        auto missing = worker_state_delta_values({}, {{"queue_depth","\"1\""}});
+        pin_worker_heartbeat_elided_extra(&missing, "");
+        check(missing.count("extra") == 0, "pin_empty_fragment_noop");
     }
     if (failures) { std::printf("%d failure(s)\n", failures); return 1; }
     std::printf("ALL PASS\n");

@@ -5120,17 +5120,29 @@ int main() {
             payloads.push_back(payload);
             std::vector<std::string> fragments;
             if (size == 64U * 1024U) {
-                fragments = {std::string(4095, ' '), std::string(4097, ' ') + "\n10000 \t;ignored\n"};
-                fragments.back().push_back('\0');
-                fragments.back() += "extension\r";
-                fragments.push_back("\n");
+                // RFC 9112-compliant chunked framing (hex size 10000 = 65536,
+                // chunk extension, one trailer, garbage after the final CRLF),
+                // deliberately split at arbitrary TCP boundaries: mid size
+                // line, between the CR and LF, mid trailer name. The previous
+                // fixture framing (junk-prefixed LF-only size line, NUL bytes
+                // inside size lines/trailers) was tolerated by the pre-r5
+                // lenient decoder but is correctly rejected as smuggling
+                // by the strict RFC 9112 decoder, so it now ships valid
+                // framing while keeping the same coverage: chunk extension
+                // (";audio=chunked"), a trailer section, and ignored bytes
+                // after the final CRLF.
+                fragments = {"1", "0000 ;audio=chunked\r", "\n"};
                 for (size_t i = 0; i < payload.size(); i += 4096) fragments.push_back(payload.substr(i, 4096));
                 fragments.push_back("\r");
                 fragments.push_back("\n0\r");
-                std::string trailer = "\nany\n";
-                trailer.push_back('\0');
-                fragments.push_back(trailer + "trailer\r");
-                fragments.push_back("\n\r");
+                fragments.push_back("\nX-Audio-");
+                fragments.push_back("Trailer: yes\r");
+                fragments.push_back("\n");
+                fragments.push_back("\r");
+                // The leading CRLF of the final fragment completes the
+                // trailer-terminating CRLFCRLF and delivers the ignored
+                // trailing bytes in the SAME write, so the wire never carries
+                // an extra fragment after the client has completed and closed.
                 fragments.push_back("\nignored trailing bytes");
             } else {
                 for (size_t i = 0; i < payload.size(); i += 4096) {
