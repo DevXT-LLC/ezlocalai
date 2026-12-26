@@ -501,8 +501,8 @@ struct TlsServer {
         for (int fd : connections) close(fd);
         connections.clear();
         if (listener >= 0) close(listener);
-        if (ctx) SSL_CTX_free(ctx);
         listener = -1;
+        if (ctx) { SSL_CTX_free(ctx); ctx = nullptr; } // no dangling ctx
     }
 };
 
@@ -785,21 +785,43 @@ void test_round3_framing_controls() {
     {
         TestServer server;
         server.start([](const std::string &, int) {
-            return std::string("HTTP/1.1 200 OK\r\nX-A: 1\nX-B: 2\r\n\r\n{}");
+            // Complete framed 200 with a bare LF between fields: WITHOUT the
+            // strict-CRLF guard both headers parse and the body is read, so
+            // the assertion below can only pass when the guard rejects it.
+            return std::string("HTTP/1.1 200 OK\r\nX-A: 1\nX-B: 2\r\nContent-Length: 2\r\n\r\n{}");
         });
         ezlocalai::WorkerLifecycleHttp channel;
         const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
-        check(!result.transport_ok, "bare_lf_header_delimiter_rejected");
+        check(!result.transport_ok && result.error == "Malformed lifecycle response headers",
+              "bare_lf_header_delimiter_rejected");
         server.stop();
     }
     {
         TestServer server;
         server.start([](const std::string &, int) {
-            return std::string("HTTP/1.1 302 Found\r\nLocation: /land\0evil\r\nContent-Length: 0\r\n\r\n");
+            // Explicit length: the one-argument ctor would truncate at the
+            // NUL and never send the terminating CRLFCRLF, so the old control
+            // failed on the deadline instead of the guard.
+            return std::string("HTTP/1.1 200 OK\r\nX-Evil: /land\0evil\r\nContent-Length: 2\r\n\r\n{}", 60);
         });
         ezlocalai::WorkerLifecycleHttp channel;
         const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
-        check(!result.transport_ok, "nul_in_header_value_rejected");
+        check(!result.transport_ok && result.error == "Malformed lifecycle response headers",
+              "nul_in_header_value_rejected");
+        server.stop();
+    }
+    {
+        TestServer server;
+        // Line-0 bare-LF smuggling: without the strict status-text guard the
+        // parser accepts 200, swallows 'X-Smuggle' into line 0, honors
+        // Content-Length and marks the socket reusable. With the guard the
+        // bare LF inside the status line is rejected outright.
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 200 OK\nX-Smuggle: 1\r\nContent-Length: 2\r\n\r\n{}");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto smuggle = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
+        check(!smuggle.transport_ok, "line0_bare_lf_smuggle_rejected");
         server.stop();
     }
     {

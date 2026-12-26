@@ -141,9 +141,10 @@ bool parse_lifecycle_headers(const std::string &block, std::vector<LifecycleHead
         for (char ch : name) {
             if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_') return false;
         }
-        // Header values must be sendable: no NUL/CR/LF or other ASCII control
-        // character may survive into a Location (redirect target) or any
-        // reused request field.
+        // Header values must not smuggle CR/LF/NUL into a Location
+        // (redirect target) or any reused request field. (Other ASCII
+        // controls are rejected downstream by the sendable checks; CR/LF/NUL
+        // are rejected here at parse time.)
         const auto start = line.find_first_not_of(" \t", colon + 1);
         std::string value = start == std::string::npos ? std::string() : trimmed(line.substr(start));
         if (value.find('\0') != std::string::npos || value.find('\r') != std::string::npos
@@ -439,24 +440,40 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
         // line breaks and whitespace. Require HTTP/1.x + exactly 3 digits.
         const auto first_line_end = header_block.find("\r\n");
         const std::string status_text = first_line_end == std::string::npos ? header_block : header_block.substr(0, first_line_end);
+        // Line 0 itself must be free of CR/LF/NUL: a bare LF in the status
+        // line used to swallow a smuggled field into it (the header-split
+        // loop starts at line 1), and a bare CR or NUL could hide between
+        // the code and the reason phrase. Reject the whole class here.
+        if (status_text.find('\r') != std::string::npos || status_text.find('\n') != std::string::npos
+            || status_text.find('\0') != std::string::npos) {
+            outcome.error = "Malformed lifecycle response status line";
+            return outcome;
+        }
         const auto first_space = status_text.find(' ');
-        if (first_space == std::string::npos) {
+        if (first_space == std::string::npos || status_text.find(' ', first_space + 1) == 0) {
             outcome.error = "Malformed lifecycle response status line";
             return outcome;
         }
         version = status_text.substr(0, first_space);
-        // The code is the SECOND whitespace-delimited token of line 0 only;
-        // an optional reason phrase may follow. No embedded CR/LF can reach
-        // here (line 0 ends at the first CRLF) and no stream extraction
-        // skips over a line break into the header block.
-        const auto code_start = status_text.find_first_not_of(' ', first_space + 1);
-        const auto code_end = code_start == std::string::npos
-            ? std::string::npos : status_text.find_first_of(" \t", code_start);
+        // Strict shape: HTTP/1.x SP <3 digits> [ SP reason-phrase ]. Exactly
+        // one SP before the code, SP-only (or EOL) between code and phrase —
+        // no HTAB or extra-space padding, and nothing after the digits but
+        // the reason phrase.
+        const auto code_start = first_space + 1;
+        if (code_start >= status_text.size() || status_text[code_start] == ' ') {
+            outcome.error = "Malformed lifecycle response status line";
+            return outcome;
+        }
+        const auto code_end = status_text.find_first_of(" \t", code_start);
         const std::string code_text = code_start == std::string::npos
             ? std::string()
             : status_text.substr(code_start, code_end == std::string::npos ? std::string::npos : code_end - code_start);
         if (code_text.size() != 3
             || !std::all_of(code_text.begin(), code_text.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) {
+            outcome.error = "Malformed lifecycle response status line";
+            return outcome;
+        }
+        if (code_end != std::string::npos && status_text[code_end] == '\t') {
             outcome.error = "Malformed lifecycle response status line";
             return outcome;
         }
