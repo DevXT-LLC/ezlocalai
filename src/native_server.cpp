@@ -43,7 +43,10 @@
 #include "ezlocalai/video_runtime.hpp"
 #include "ezlocalai/image_processing.hpp"
 #include "ezlocalai/json_validation.hpp"
+#include "ezlocalai/http_chunked_framing.hpp"
 #include "ezlocalai/http_deadline.hpp"
+#include "ezlocalai/worker_lifecycle_http.hpp"
+#include "ezlocalai/worker_heartbeat_delta.hpp"
 #include "ezlocalai/http_body.hpp"
 #include "ezlocalai/request_gzip.hpp"
 #include "ezlocalai/http_url.hpp"
@@ -5148,149 +5151,7 @@ bool connect_with_timeout(int fd, const sockaddr *addr, socklen_t addrlen, int t
     return true;
 }
 
-bool parse_http_chunk_size(const std::string &line, size_t *size_out) {
-    if (!size_out) {
-        return false;
-    }
-    std::string value = trim(line);
-    const auto semi = value.find(';');
-    if (semi != std::string::npos) {
-        value = trim(value.substr(0, semi));
-    }
-    if (value.empty()) {
-        return false;
-    }
-    size_t parsed = 0;
-    for (char ch : value) {
-        int digit = -1;
-        if (ch >= '0' && ch <= '9') {
-            digit = ch - '0';
-        } else if (ch >= 'a' && ch <= 'f') {
-            digit = 10 + (ch - 'a');
-        } else if (ch >= 'A' && ch <= 'F') {
-            digit = 10 + (ch - 'A');
-        } else {
-            return false;
-        }
-        if (parsed > (std::numeric_limits<size_t>::max() - static_cast<size_t>(digit)) / 16U) {
-            return false;
-        }
-        parsed = parsed * 16U + static_cast<size_t>(digit);
-    }
-    *size_out = parsed;
-    return true;
-}
-
-enum class ChunkedDecodeResult {
-    Complete,
-    Incomplete,
-    Malformed,
-};
-
-ChunkedDecodeResult decode_http_chunked_body_state(const std::string &encoded, std::string *decoded_out) {
-    if (!decoded_out) {
-        return ChunkedDecodeResult::Malformed;
-    }
-    std::string decoded;
-    size_t pos = 0;
-    while (true) {
-        const auto line_end = encoded.find("\r\n", pos);
-        if (line_end == std::string::npos) {
-            return ChunkedDecodeResult::Incomplete;
-        }
-        size_t chunk_size = 0;
-        if (!parse_http_chunk_size(encoded.substr(pos, line_end - pos), &chunk_size)) {
-            return ChunkedDecodeResult::Malformed;
-        }
-        pos = line_end + 2;
-        if (chunk_size == 0) {
-            // The zero chunk begins the trailer section. The response is not
-            // complete until its final empty line arrives, even with no trailers.
-            for (;;) {
-                const auto end = encoded.find("\r\n",pos);
-                if (end == std::string::npos) return ChunkedDecodeResult::Incomplete;
-                if (end == pos) { *decoded_out = decoded; return ChunkedDecodeResult::Complete; }
-                pos = end+2;
-            }
-        }
-        if (pos > encoded.size() || chunk_size > encoded.size() - pos) {
-            return ChunkedDecodeResult::Incomplete;
-        }
-        decoded.append(encoded, pos, chunk_size);
-        pos += chunk_size;
-        if (pos + 2 > encoded.size()) {
-            return ChunkedDecodeResult::Incomplete;
-        }
-        if (encoded.compare(pos, 2, "\r\n") != 0) {
-            return ChunkedDecodeResult::Malformed;
-        }
-        pos += 2;
-    }
-}
-
-bool decode_http_chunked_body(const std::string &encoded, std::string *decoded_out) {
-    return decode_http_chunked_body_state(encoded, decoded_out) == ChunkedDecodeResult::Complete;
-}
-
-// Check framing while the receive buffer grows, without repeatedly copying or
-// decoding all preceding payload bytes. Offsets survive buffer reallocations;
-// the existing decoder still produces the body once the framing is complete.
-class HttpChunkedFramingProbe {
-public:
-    ChunkedDecodeResult update(std::string_view encoded) {
-        for (;;) {
-            if (phase_ == Phase::Complete) return ChunkedDecodeResult::Complete;
-            if (phase_ == Phase::Malformed) return ChunkedDecodeResult::Malformed;
-            if (phase_ == Phase::Data) {
-                if (position_ > encoded.size() || chunk_size_ > encoded.size() - position_) {
-                    return ChunkedDecodeResult::Incomplete;
-                }
-                const auto end = position_ + chunk_size_;
-                // Match the decoder's error timing: both terminator bytes must
-                // arrive before either is checked, even if the first is wrong.
-                if (encoded.size() - end < 2) return ChunkedDecodeResult::Incomplete;
-                if (encoded.substr(end, 2) != "\r\n") {
-                    phase_ = Phase::Malformed;
-                    return ChunkedDecodeResult::Malformed;
-                }
-                position_ = end + 2;
-                search_ = position_;
-                phase_ = Phase::Size;
-                continue;
-            }
-
-            const auto end = encoded.find("\r\n", search_);
-            if (end == std::string_view::npos) {
-                // Revisit a final CR when the following byte arrives.
-                search_ = std::max(position_, encoded.empty() ? 0 : encoded.size() - 1);
-                return ChunkedDecodeResult::Incomplete;
-            }
-            if (phase_ == Phase::Trailers) {
-                if (end == position_) {
-                    phase_ = Phase::Complete;
-                    return ChunkedDecodeResult::Complete;
-                }
-                position_ = end + 2;
-                search_ = position_;
-                continue;
-            }
-            if (!parse_http_chunk_size(std::string(encoded.substr(position_, end - position_)), &chunk_size_)) {
-                phase_ = Phase::Malformed;
-                return ChunkedDecodeResult::Malformed;
-            }
-            position_ = end + 2;
-            search_ = position_;
-            phase_ = chunk_size_ == 0 ? Phase::Trailers : Phase::Data;
-        }
-    }
-
-private:
-    enum class Phase { Size, Data, Trailers, Complete, Malformed };
-    Phase phase_ = Phase::Size;
-    size_t position_ = 0;
-    size_t search_ = 0;
-    size_t chunk_size_ = 0;
-};
+// Chunked transfer-coding primitives now live in ezlocalai/http_chunked_framing.hpp (DeepOpt r5 E3).
 
 using HttpHeaderList = std::vector<std::pair<std::string,std::string>>;
 HttpHeaderList response_header_list(const std::string &raw) {
@@ -12404,6 +12265,9 @@ void NativeServer::start_worker_heartbeat(const std::string &host, int port) {
     }
     worker_heartbeat_interval_ = std::max(2.0, worker_heartbeat_interval_);
     worker_heartbeat_router_url_ = router_url;
+    // E4 contract-scoped heartbeats are opt-in pending confirmation against
+    // the deployed router build; the default keeps the full parity body.
+    worker_heartbeat_delta_enabled_ = env_true("EZLOCALAI_ROUTER_HEARTBEAT_DELTA");
     worker_heartbeat_label_ = trim(ezl_getenv_default("WORKER_LABEL"));
     if (worker_heartbeat_label_.empty()) {
         worker_heartbeat_label_ = local_hostname();
@@ -12446,7 +12310,7 @@ void NativeServer::stop_worker_heartbeat() {
     }
 }
 
-bool NativeServer::worker_router_post(const std::string &path, const std::string &body) const {
+bool NativeServer::worker_router_post(const std::string &path, const std::string &body) {
     if (worker_heartbeat_router_url_.empty()) {
         return false;
     }
@@ -12460,16 +12324,25 @@ bool NativeServer::worker_router_post(const std::string &path, const std::string
     // subsequent deregistration has its own ordinary HTTP timeout.
     const bool deregister = path == "/v1/router/deregister";
     const auto cancelled = [this,deregister] { return !deregister && worker_heartbeat_cancelled_.load(); };
-    fallback_http_request("POST", worker_heartbeat_router_url_, path,
-        worker_heartbeat_api_key_, "application/json", body, timeout_seconds,
-        true, true, false, "", {}, {}, "Python/3.12 aiohttp/3.14.5", [&](int value) { status = value; }, cancelled);
+    // DeepOpt r5 E3: the lifecycle POSTs travel on one reused TCP/TLS
+    // connection (worker_lifecycle_http) instead of a fresh handshake each.
+    // The channel enforces the same WORKER_HEARTBEAT_TIMEOUT total deadline
+    // and cancellation semantics as the previous per-call fallback request.
+    std::string authorization;
+    if (!worker_heartbeat_api_key_.empty() && worker_heartbeat_api_key_ != "none") {
+        authorization = "Bearer " + worker_heartbeat_api_key_;
+    }
+    const auto result = worker_lifecycle_channel_.post(worker_heartbeat_router_url_, path,
+        authorization, "application/json", body,
+        "Python/3.12 aiohttp/3.14.5", static_cast<double>(timeout_seconds), cancelled);
+    if (result.transport_ok) status = result.status;
     if (cancelled()) throw WorkerHeartbeatCancelled();
     // The reference accepts a 2xx response even when its optional JSON body
     // cannot be decoded, is truncated, or times out after headers arrive.
-    return status >= 200 && status < 300;
+    return result.transport_ok && status >= 200 && status < 300;
 }
 
-std::string NativeServer::worker_state_json() const {
+std::map<std::string, std::string> NativeServer::worker_state_values() const {
     const auto memory = read_memory_info();
     ezl_queue_snapshot snapshot{};
     ezl_queue_get_snapshot(queue_, &snapshot);
@@ -12569,7 +12442,11 @@ std::string NativeServer::worker_state_json() const {
         values["extra"] = merge_json_objects(values["extra"], "{\"realtime\":" + realtime + "}}");
     }
     values["version"] = "\"" + json_escape(runtime_version()) + "\"";
-    return json_object_from_values(values);
+    return values;
+}
+
+std::string NativeServer::worker_state_json() const {
+    return json_object_from_values(worker_state_values());
 }
 
 std::string NativeServer::worker_registration_body() const {
@@ -12582,10 +12459,22 @@ std::string NativeServer::worker_registration_body() const {
     return json_object_from_values(values);
 }
 
-std::string NativeServer::worker_heartbeat_body() const {
-    auto values = top_level_json_object_values(worker_state_json());
+std::string NativeServer::worker_heartbeat_body(std::map<std::string, std::string> *baseline_out) const {
+    auto values = worker_state_values();
     values["worker_id"] = "\"" + json_escape(worker_heartbeat_id_) + "\"";
-    return json_object_from_values(values);
+    // DeepOpt r5 E4: contract-scoped payload. The router fills heartbeat
+    // fields absent from the beat from its registration snapshot, so behind
+    // EZLOCALAI_ROUTER_HEARTBEAT_DELTA the beat only ships changed fields.
+    // The default keeps the full state body (Python parity); the delta is
+    // only acknowledged when the POST itself succeeds (see below).
+    std::map<std::string, std::string> payload;
+    if (worker_heartbeat_delta_enabled_) {
+        payload = worker_state_delta_values(worker_heartbeat_baseline_, values);
+    } else {
+        payload = values;
+    }
+    if (baseline_out) *baseline_out = values;
+    return json_object_from_values(payload);
 }
 
 void NativeServer::worker_heartbeat_loop() {
@@ -12596,20 +12485,34 @@ void NativeServer::worker_heartbeat_loop() {
     operations.post = [this](const std::string &action) {
         if (action != "deregister") worker_heartbeat_signal_.begin_update();
         std::string body;
+        std::map<std::string, std::string> pending_baseline;
         if (action == "register") {
             // Python's _gather_state guards each probe, so registration never
             // stops for one failed probe. Retry with backoff instead of
             // leaving the worker permanently unregistered.
-            try { body = worker_registration_body(); }
+            try {
+                body = worker_registration_body();
+                // The registration snapshot is the delta baseline: later
+                // beats may omit fields the router already stores.
+                pending_baseline = worker_state_values();
+            }
             catch (const std::exception &error) {
                 std::cerr << "[Heartbeat] Registration state collection failed: " << error.what() << "\n";
                 return false;
             }
+        } else if (action == "heartbeat") {
+            body = worker_heartbeat_body(&pending_baseline);
         } else {
-            body = action == "heartbeat" ? worker_heartbeat_body()
-                : "{\"worker_id\":\"" + json_escape(worker_heartbeat_id_) + "\"}";
+            body = "{\"worker_id\":\"" + json_escape(worker_heartbeat_id_) + "\"}";
         }
-        return worker_router_post("/v1/router/" + action, body);
+        const bool posted = worker_router_post("/v1/router/" + action, body);
+        if (posted && action != "deregister") {
+            // Only an acknowledged beat may advance the delta baseline; a
+            // failed beat must re-send its fields on the next attempt.
+            std::lock_guard<std::mutex> lock(worker_heartbeat_mutex_);
+            worker_heartbeat_baseline_ = pending_baseline;
+        }
+        return posted;
     };
     try { run_worker_heartbeat(worker_heartbeat_interval_, operations); }
     catch (...) { std::cerr << "[Heartbeat] Registration loop stopped after a state collection failure\n"; }

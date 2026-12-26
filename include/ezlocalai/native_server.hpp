@@ -3,6 +3,7 @@
 #include "ezlocalai/llm_response.hpp"
 #include "ezlocalai/llm_stream.hpp"
 #include "ezlocalai/worker_heartbeat.hpp"
+#include "ezlocalai/worker_lifecycle_http.hpp"
 #include "ezlocalai/stt_service.hpp"
 #include "ezlocalai/tts_service.hpp"
 #include "ezlocalai/qwen_image.hpp"
@@ -808,10 +809,19 @@ private:
     void stop_worker_heartbeat();
     void notify_worker_state_changed() const;
     void worker_heartbeat_loop();
-    bool worker_router_post(const std::string &path, const std::string &body) const;
+    bool worker_router_post(const std::string &path, const std::string &body);
+    std::map<std::string, std::string> worker_state_values() const;
     std::string worker_registration_body() const;
-    std::string worker_heartbeat_body() const;
+    // `baseline_out` receives the full current state when set; it is only
+    // committed as the acknowledged baseline after the POST succeeds.
+    std::string worker_heartbeat_body(std::map<std::string, std::string> *baseline_out = nullptr) const;
     mutable std::atomic<bool> worker_vision_seen_{false};
+    // DeepOpt r5: keep-alive lifecycle POST channel (E3) and the last
+    // acknowledged heartbeat state used for contract-scoped deltas (E4).
+    // Both are owned exclusively by the worker heartbeat thread.
+    WorkerLifecycleHttp worker_lifecycle_channel_;
+    std::map<std::string, std::string> worker_heartbeat_baseline_;
+    bool worker_heartbeat_delta_enabled_ = false;
     std::string worker_state_json() const;
     void start_worker_tunnel(int port);
     void stop_worker_tunnel();
