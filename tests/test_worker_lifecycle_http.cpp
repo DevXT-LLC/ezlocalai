@@ -538,6 +538,7 @@ void test_tls_reuse_and_idle_bound(const std::string &dir) {
     server.stall = false;
     std::this_thread::sleep_for(50ms);
     server.stop();
+    unsetenv("SSL_CERT_FILE"); // do not leak the trust anchor into later runs
 }
 
 }
@@ -821,7 +822,8 @@ void test_round3_framing_controls() {
         });
         ezlocalai::WorkerLifecycleHttp channel;
         const auto smuggle = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
-        check(!smuggle.transport_ok, "line0_bare_lf_smuggle_rejected");
+        check(!smuggle.transport_ok && smuggle.error == "Malformed lifecycle response status line",
+              "line0_bare_lf_smuggle_rejected");
         server.stop();
     }
     {
@@ -836,6 +838,24 @@ void test_round3_framing_controls() {
         ezlocalai::WorkerLifecycleHttp channel;
         const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 2);
         check(!result.transport_ok, "bare_cr_status_smuggle_rejected");
+        server.stop();
+    }
+    // (6) Round-5 MEDIUM control: a provisional 103 block terminated by a
+    // bare \n\n must be rejected by the strict provisional-header parse, not
+    // skipped past into the final 200 OK (the desync/smuggling class). The
+    // block carries a bare LF between its header fields, which
+    // parse_lifecycle_headers must reject even though the status line itself
+    // is well formed.
+    {
+        TestServer server;
+        server.start([](const std::string &, int) {
+            return std::string("HTTP/1.1 103 Early Hints\r\nLink: </a.css>\n\n"
+                               "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        });
+        ezlocalai::WorkerLifecycleHttp channel;
+        const auto result = channel.post(url_for(server.port), "/v1/router/register", "", "application/json", "{}", "test-agent", 3);
+        check(!result.transport_ok && result.error == "Malformed lifecycle response headers",
+              "provisional_bare_lf_block_rejected");
         server.stop();
     }
     // (4) 301/308 follow with verbatim targets: 301 flips POST->GET, 308
@@ -1090,7 +1110,7 @@ void test_tls_rst_teardown(const std::string &dir) {
         void stop() {
             hold = false;
             if (thread.joinable()) thread.join();
-            if (ctx) SSL_CTX_free(ctx);
+            if (ctx) { SSL_CTX_free(ctx); ctx = nullptr; }
             if (listener >= 0) close(listener);
             listener = -1;
         }
@@ -1178,7 +1198,7 @@ void test_tls_close_notify_rst_teardown(const std::string &dir) {
         }
         void stop() {
             if (thread.joinable()) thread.join();
-            if (ctx) SSL_CTX_free(ctx);
+            if (ctx) { SSL_CTX_free(ctx); ctx = nullptr; }
             if (listener >= 0) close(listener);
             listener = -1;
         }

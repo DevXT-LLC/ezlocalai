@@ -25,6 +25,14 @@ bool parse_http_chunk_size(const std::string &line, size_t *size_out) {
     if (!size_out) {
         return false;
     }
+    // Round-5 review LOW (factual correction): the size line is CRLF-
+    // delimited by its callers, but a bare CR/LF/NUL smuggled inside the
+    // line (including after a ';') must be MALFORMED, not silently dropped
+    // with the extension.
+    if (line.find('\r') != std::string::npos || line.find('\n') != std::string::npos
+        || line.find('\0') != std::string::npos) {
+        return false;
+    }
     std::string value = trim_spaces(line);
     const auto semi = value.find(';');
     if (semi != std::string::npos) {

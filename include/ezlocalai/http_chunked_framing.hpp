@@ -55,6 +55,16 @@ public:
                 return ChunkedDecodeResult::Incomplete;
             }
             if (phase_ == Phase::Trailers) {
+                // Round-5 review LOW: trailer lines are CRLF-delimited by
+                // this scanner, but a bare CR/LF/NUL inside a trailer field
+                // must be MALFORMED rather than silently skipped past.
+                const std::string_view trailer_line = encoded.substr(position_, end - position_);
+                if (trailer_line.find('\r') != std::string_view::npos
+                    || trailer_line.find('\n') != std::string_view::npos
+                    || trailer_line.find('\0') != std::string_view::npos) {
+                    phase_ = Phase::Malformed;
+                    return ChunkedDecodeResult::Malformed;
+                }
                 if (end == position_) {
                     // Step past the terminal CRLF before completing: without
                     // this, consumed() sits 2 bytes short of the encoded

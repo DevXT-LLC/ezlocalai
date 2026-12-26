@@ -444,13 +444,23 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
         // line used to swallow a smuggled field into it (the header-split
         // loop starts at line 1), and a bare CR or NUL could hide between
         // the code and the reason phrase. Reject the whole class here.
-        if (status_text.find('\r') != std::string::npos || status_text.find('\n') != std::string::npos
-            || status_text.find('\0') != std::string::npos) {
+        // Reject every ASCII control character in the whole status text
+        // (reason phrase included): 0x00-0x1f + 0x7f, with HTAB allowed per
+        // RFC 9112 §4. CR/LF/NUL are the smuggling vectors; the rest are
+        // rejected as a class so no control byte rides through.
+        if (status_text.find('\0') != std::string::npos) {
             outcome.error = "Malformed lifecycle response status line";
             return outcome;
         }
+        for (const char ch : status_text) {
+            const unsigned char c = static_cast<unsigned char>(ch);
+            if ((c < 0x20 && c != '\t') || c == 0x7f) {
+                outcome.error = "Malformed lifecycle response status line";
+                return outcome;
+            }
+        }
         const auto first_space = status_text.find(' ');
-        if (first_space == std::string::npos || status_text.find(' ', first_space + 1) == 0) {
+        if (first_space == std::string::npos) {
             outcome.error = "Malformed lifecycle response status line";
             return outcome;
         }
@@ -465,9 +475,8 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
             return outcome;
         }
         const auto code_end = status_text.find_first_of(" \t", code_start);
-        const std::string code_text = code_start == std::string::npos
-            ? std::string()
-            : status_text.substr(code_start, code_end == std::string::npos ? std::string::npos : code_end - code_start);
+        const std::string code_text = status_text.substr(code_start,
+            code_end == std::string::npos ? std::string::npos : code_end - code_start);
         if (code_text.size() != 3
             || !std::all_of(code_text.begin(), code_text.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) {
             outcome.error = "Malformed lifecycle response status line";
@@ -500,6 +509,20 @@ LifecycleExchange exchange_lifecycle(LifecycleConnection &connection,
             if (status != 100 && status != 102 && status != 103) {
                 outcome.error = "Non-provisional informational lifecycle response";
                 return outcome;
+            }
+            // Round-5 review MEDIUM: the provisional block's OWN header
+            // section must pass the same strict parse before being skipped.
+            // Without this, a bare-\n\n-terminated 103 block let the next
+            // buffer.find("\r\n\r\n") scan straight past into the final
+            // response, desynchronizing the keep-alive stream (the same
+            // class as the line-0 status-text bypass). A headerless
+            // "HTTP/1.1 100 Continue" block parses trivially.
+            {
+                std::vector<LifecycleHeader> provisional_headers;
+                if (!parse_lifecycle_headers(header_block, &provisional_headers)) {
+                    outcome.error = "Malformed lifecycle response headers";
+                    return outcome;
+                }
             }
             if (++informational > 10) {
                 outcome.error = "Too many informational lifecycle responses";
@@ -800,7 +823,8 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
     // The resolved host rides on the request line and into TLS/SNI; a NUL or
     // control character there truncates name resolution while writing raw
     // bytes onto the wire. Reject an unusable host up front.
-    if (!lifecycle_value_is_sendable(parsed.host_header()) || parsed.host.empty()) {
+    if (!lifecycle_value_is_sendable(parsed.host_header()) || parsed.host.empty()
+        || parsed.host_header().find(' ') != std::string::npos) {
         return {false, 0, "Lifecycle URL host is not sendable"};
     }
     if (!lifecycle_target_is_sendable(path) || !lifecycle_value_is_sendable(authorization)
@@ -906,6 +930,7 @@ LifecyclePostResult WorkerLifecycleHttp::post(const std::string &url,
                 // a Location carrying NUL/control characters or an empty
                 // host must fail, not truncate silently at resolution.
                 if (!lifecycle_value_is_sendable(next.host_header()) || next.host.empty()
+                    || next.host_header().find(' ') != std::string::npos
                     || !lifecycle_target_is_sendable(next.request_target())) {
                     return {false, 0, "Lifecycle redirect target is not sendable"};
                 }
