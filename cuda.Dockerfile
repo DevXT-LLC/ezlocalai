@@ -84,7 +84,6 @@ RUN set -eu; \
                 git \
                 libcurl4-openssl-dev \
                 libssl-dev \
-        openssl \
                 zlib1g-dev \
                 libbrotli-dev \
                 libicu-dev \

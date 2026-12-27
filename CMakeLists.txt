@@ -335,25 +335,10 @@ target_link_libraries(test_worker_heartbeat PRIVATE nlohmann_json::nlohmann_json
 add_test(NAME worker_heartbeat_reference COMMAND test_worker_heartbeat ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worker_heartbeat_cases.json)
 add_executable(test_worker_lifecycle_http tests/test_worker_lifecycle_http.cpp)
 target_link_libraries(test_worker_lifecycle_http PRIVATE ezlocalai_native)
-# Generate the self-signed localhost TLS fixture at configure time so that no
-# private key material is ever committed to the repository (security scan
-# 2026-12-27). The test only reads server.crt/server.key from this directory.
-set(EZLOCALAI_LIFECYCLE_TLS_DIR ${CMAKE_CURRENT_BINARY_DIR}/lifecycle_tls)
-add_custom_command(
-  OUTPUT ${EZLOCALAI_LIFECYCLE_TLS_DIR}/server.crt ${EZLOCALAI_LIFECYCLE_TLS_DIR}/server.key
-  COMMAND ${CMAKE_COMMAND} -E make_directory ${EZLOCALAI_LIFECYCLE_TLS_DIR}
-  COMMAND openssl req -x509 -newkey rsa:2048 -nodes
-          -keyout ${EZLOCALAI_LIFECYCLE_TLS_DIR}/server.key
-          -out ${EZLOCALAI_LIFECYCLE_TLS_DIR}/server.crt
-          -days 3650 -subj /CN=127.0.0.1
-          -addext subjectAltName=IP:127.0.0.1
-  VERBATIM
-)
-add_custom_target(lifecycle_tls_fixture DEPENDS
-    ${EZLOCALAI_LIFECYCLE_TLS_DIR}/server.crt
-    ${EZLOCALAI_LIFECYCLE_TLS_DIR}/server.key)
-add_dependencies(test_worker_lifecycle_http lifecycle_tls_fixture)
-add_test(NAME worker_lifecycle_http COMMAND test_worker_lifecycle_http ${EZLOCALAI_LIFECYCLE_TLS_DIR})
+# The lifecycle test generates its self-signed localhost TLS fixture
+# IN-MEMORY (OpenSSL) — no certificate/key files exist on disk or in image
+# layers (Gemini review of PR #185, security scan 2026-12-27).
+add_test(NAME worker_lifecycle_http COMMAND test_worker_lifecycle_http)
 set_tests_properties(worker_lifecycle_http PROPERTIES TIMEOUT 60)
 add_executable(test_worker_heartbeat_delta tests/test_worker_heartbeat_delta.cpp)
 target_link_libraries(test_worker_heartbeat_delta PRIVATE ezlocalai_native)
