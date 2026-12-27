@@ -1,12 +1,15 @@
 // DeepOpt r5 E3: lifecycle connection reuse gates — one test per discarded
 // round-1 (f4a134d) defect class plus the happy path, over loopback sockets.
-// usage: test_worker_lifecycle_http <fixture-dir-with-tls-cert>
+// usage: test_worker_lifecycle_http (TLS fixture generated in-memory)
 #include "ezlocalai/http_chunked_framing.hpp"
 #include "ezlocalai/http_deadline.hpp"
 #include "ezlocalai/worker_lifecycle_http.hpp"
 
 #include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 #include <arpa/inet.h>
 #include <atomic>
@@ -72,6 +75,70 @@ bool header_present(const std::string &block, const std::string &name) {
     }
     return false;
 }
+
+// In-memory self-signed localhost TLS material (Gemini review of PR #185):
+// the certificate and private key are generated with OpenSSL and never
+// written to disk, so no private key material can be baked into build
+// directories or shipped image layers. The client trust anchor
+// (SSL_CERT_FILE) must be a readable file, so only the PUBLIC certificate
+// is written to a mkstemp temporary file and unlinked on destruction.
+// Pattern mirrors the Certificate helper in tests/test_tunnel_redirects.cpp.
+struct TlsMaterial {
+    X509 *cert = nullptr;
+    EVP_PKEY *key = nullptr;
+    std::string cert_path; // temporary file holding ONLY the public certificate
+    TlsMaterial() {
+        key = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256");
+        cert = X509_new();
+        if (!key || !cert) return;
+        X509_set_version(cert, 2);
+        ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+        X509_gmtime_adj(X509_getm_notBefore(cert), -60);
+        X509_gmtime_adj(X509_getm_notAfter(cert), 3600);
+        X509_set_pubkey(cert, key);
+        auto *name = X509_get_subject_name(cert);
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
+        X509_set_issuer_name(cert, name);
+        X509V3_CTX extensions{};
+        X509V3_set_ctx(&extensions, cert, cert, nullptr, nullptr, 0);
+        for (const auto &item :
+             {std::pair<int, const char *>{NID_subject_alt_name, "IP:127.0.0.1"},
+              {NID_basic_constraints, "critical,CA:TRUE"}}) {
+            auto *extension =
+                X509V3_EXT_conf_nid(nullptr, &extensions, item.first, const_cast<char *>(item.second));
+            if (extension && X509_add_ext(cert, extension, -1)) X509_EXTENSION_free(extension);
+        }
+        if (X509_sign(cert, key, EVP_sha256()) <= 0) return;
+        char path[] = "/tmp/ezlocalai-lifecycle-cert-XXXXXX";
+        const auto fd = mkstemp(path);
+        if (fd < 0) return;
+        auto *output = fdopen(fd, "w");
+        if (!output || !PEM_write_X509(output, cert)) {
+            if (output) fclose(output); else close(fd);
+            return;
+        }
+        fclose(output);
+        cert_path = path;
+    }
+    ~TlsMaterial() {
+        if (cert) X509_free(cert);
+        if (key) EVP_PKEY_free(key);
+        if (!cert_path.empty()) unlink(cert_path.c_str());
+    }
+    TlsMaterial(const TlsMaterial &) = delete;
+    TlsMaterial &operator=(const TlsMaterial &) = delete;
+    // Fresh server-side context per test server; SSL_CTX_use_* duplicates
+    // the cert/key, so each caller owns and frees its own ctx.
+    SSL_CTX *server_context() const {
+        SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+        if (!ctx || !cert || !key) return ctx;
+        SSL_CTX_use_certificate(ctx, cert);
+        SSL_CTX_use_PrivateKey(ctx, key);
+        return ctx;
+    }
+    bool valid() const { return cert && key && !cert_path.empty(); }
+};
 
 struct TestServer {
     int listener = -1;
@@ -317,7 +384,7 @@ void test_chunked_framing_pure() {
     check(bad.update("zz\r\n") == ezlocalai::ChunkedDecodeResult::Malformed, "probe_malformed_size");
 }
 
-void test_chunked_runaway_bounded(const std::string & /*tls dir*/) {
+void test_chunked_runaway_bounded() {
     TestServer server;
     server.start([](const std::string &, int) {
         return std::string("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n5\r\nhello");
@@ -419,7 +486,6 @@ struct TlsServer {
     std::atomic<int> accepted{0};
     std::atomic<bool> running{true};
     SSL_CTX *ctx = nullptr;
-    std::string fixture;
     std::thread thread;
     // When non-empty, stall after the first response (peer idle-open test).
     std::atomic<int> requests{0};
@@ -430,8 +496,7 @@ struct TlsServer {
     std::vector<std::thread> handlers;
     std::vector<int> connections;
 
-    int start(const std::string &dir) {
-        fixture = dir;
+    int start(const TlsMaterial &material) {
         listener = socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in address{};
         address.sin_family = AF_INET;
@@ -442,9 +507,7 @@ struct TlsServer {
         getsockname(listener, reinterpret_cast<sockaddr *>(&address), &length);
         port = ntohs(address.sin_port);
         listen(listener, 8);
-        ctx = SSL_CTX_new(TLS_server_method());
-        SSL_CTX_use_certificate_chain_file(ctx, (dir + "/server.crt").c_str());
-        SSL_CTX_use_PrivateKey_file(ctx, (dir + "/server.key").c_str(), SSL_FILETYPE_PEM);
+        ctx = material.server_context();
         thread = std::thread([this]() {
             while (running) {
                 pollfd probe{listener, POLLIN, 0};
@@ -506,14 +569,15 @@ struct TlsServer {
     }
 };
 
-void test_tls_reuse_and_idle_bound(const std::string &dir) {
-    // The fixture is a self-signed localhost certificate: it is not trusted by
-    // the system store, so the client is pointed at it via SSL_CERT_FILE (the
-    // supported override the channel honors), mirroring the worker's
-    // SSL_CERT_FILE-driven verification path.
-    setenv("SSL_CERT_FILE", (dir + "/server.crt").c_str(), 1);
+void test_tls_reuse_and_idle_bound(const TlsMaterial &material) {
+    // The fixture is an in-memory self-signed localhost certificate: it is
+    // not trusted by the system store, so the client is pointed at the
+    // temporary PUBLIC-cert file via SSL_CERT_FILE (the supported override
+    // the channel honors), mirroring the worker's SSL_CERT_FILE-driven
+    // verification path. The private key never touches disk.
+    setenv("SSL_CERT_FILE", material.cert_path.c_str(), 1);
     TlsServer server;
-    server.start(dir);
+    server.start(material);
     const std::string url = "https://127.0.0.1:" + std::to_string(server.port) + "/";
     ezlocalai::WorkerLifecycleHttp channel;
     const auto first = channel.post(url, "/v1/router/register", "Bearer key", "application/json", "{}", "test-agent", 5);
@@ -1067,13 +1131,13 @@ void test_round2_input_rejections() {
 // SSL_shutdown write on a reset socket kills the whole test process — the
 // death IS the failing control; survival to the next line is the pass.
 // ---------------------------------------------------------------------------
-void test_tls_rst_teardown(const std::string &dir) {
+void test_tls_rst_teardown(const TlsMaterial &material) {
     struct TlsHoldRstServer {
         int listener = -1, port = 0;
         SSL_CTX *ctx = nullptr;
         std::thread thread;
         std::atomic<bool> hold{true};
-        void start(const std::string &d) {
+        void start(const TlsMaterial &material) {
             listener = socket(AF_INET, SOCK_STREAM, 0);
             sockaddr_in a{};
             a.sin_family = AF_INET;
@@ -1084,9 +1148,7 @@ void test_tls_rst_teardown(const std::string &dir) {
             getsockname(listener, reinterpret_cast<sockaddr *>(&a), &length);
             port = ntohs(a.sin_port);
             listen(listener, 1);
-            ctx = SSL_CTX_new(TLS_server_method());
-            SSL_CTX_use_certificate_chain_file(ctx, (d + "/server.crt").c_str());
-            SSL_CTX_use_PrivateKey_file(ctx, (d + "/server.key").c_str(), SSL_FILETYPE_PEM);
+            ctx = material.server_context();
             thread = std::thread([this]() {
                 const int fd = accept(listener, nullptr, nullptr);
                 if (fd < 0) return;
@@ -1115,9 +1177,9 @@ void test_tls_rst_teardown(const std::string &dir) {
             listener = -1;
         }
     };
-    setenv("SSL_CERT_FILE", (dir + "/server.crt").c_str(), 1);
+    setenv("SSL_CERT_FILE", material.cert_path.c_str(), 1);
     TlsHoldRstServer server;
-    server.start(dir);
+    server.start(material);
     const std::string url = "https://127.0.0.1:" + std::to_string(server.port) + "/";
     ezlocalai::WorkerLifecycleHttp channel;
     const auto first = channel.post(url, "/v1/router/heartbeat", "Bearer key", "application/json", "{}", "test-agent", 5);
@@ -1146,12 +1208,12 @@ void test_tls_rst_teardown(const std::string &dir) {
 // which is exactly why it passed against unguarded code. Under SIGPIPE=SIG_DFL
 // the undrained variant dies HERE by signal: the death is the failing control.
 // ---------------------------------------------------------------------------
-void test_tls_close_notify_rst_teardown(const std::string &dir) {
+void test_tls_close_notify_rst_teardown(const TlsMaterial &material) {
     struct TlsHoldCloseNotifyRstServer {
         int listener = -1, port = 0;
         SSL_CTX *ctx = nullptr;
         std::thread thread;
-        void start(const std::string &d) {
+        void start(const TlsMaterial &material) {
             listener = socket(AF_INET, SOCK_STREAM, 0);
             sockaddr_in a{};
             a.sin_family = AF_INET;
@@ -1162,9 +1224,7 @@ void test_tls_close_notify_rst_teardown(const std::string &dir) {
             getsockname(listener, reinterpret_cast<sockaddr *>(&a), &length);
             port = ntohs(a.sin_port);
             listen(listener, 1);
-            ctx = SSL_CTX_new(TLS_server_method());
-            SSL_CTX_use_certificate_chain_file(ctx, (d + "/server.crt").c_str());
-            SSL_CTX_use_PrivateKey_file(ctx, (d + "/server.key").c_str(), SSL_FILETYPE_PEM);
+            ctx = material.server_context();
             thread = std::thread([this]() {
                 const int fd = accept(listener, nullptr, nullptr);
                 if (fd < 0) return;
@@ -1203,9 +1263,9 @@ void test_tls_close_notify_rst_teardown(const std::string &dir) {
             listener = -1;
         }
     };
-    setenv("SSL_CERT_FILE", (dir + "/server.crt").c_str(), 1);
+    setenv("SSL_CERT_FILE", material.cert_path.c_str(), 1);
     TlsHoldCloseNotifyRstServer server;
-    server.start(dir);
+    server.start(material);
     const std::string url = "https://127.0.0.1:" + std::to_string(server.port) + "/";
     ezlocalai::WorkerLifecycleHttp channel;
     const auto first = channel.post(url, "/v1/router/heartbeat", "Bearer key", "application/json", "{}", "test-agent", 5);
@@ -1223,7 +1283,6 @@ void test_tls_close_notify_rst_teardown(const std::string &dir) {
 int main(int argc, char **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0); // unbuffered: crash points stay visible
     signal(SIGPIPE, SIG_DFL); // A guard failure must kill the test loudly.
-    const std::string fixture = argc > 1 ? argv[1] : "";
     test_reuse_single_connection();
     test_poisoned_pool_recovers();
     test_server_close_never_reused();
@@ -1239,16 +1298,18 @@ int main(int argc, char **argv) {
     test_round3_framing_controls();
     test_chunked_framing_pure();
     test_chunked_reuse_single_connection();
-    test_chunked_runaway_bounded(fixture);
+    test_chunked_runaway_bounded();
     test_cancellation_deadline();
     test_single_owner_release();
-    if (!fixture.empty()) {
-        test_tls_reuse_and_idle_bound(fixture);
-        test_tls_rst_teardown(fixture);
-        test_tls_close_notify_rst_teardown(fixture);
+    // TLS fixtures are generated in-memory (no on-disk key material).
+    TlsMaterial material;
+    if (!material.valid()) {
+        std::printf("FAIL tls_material_generation\n");
+        ++failures;
     } else {
-        std::printf("SKIP tls_reuse (fixture directory missing)\n");
-        ++failures; // The ctest target always passes the fixture directory.
+        test_tls_reuse_and_idle_bound(material);
+        test_tls_rst_teardown(material);
+        test_tls_close_notify_rst_teardown(material);
     }
     if (failures) {
         std::printf("%d failure(s)\n", failures);

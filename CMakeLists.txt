@@ -335,7 +335,10 @@ target_link_libraries(test_worker_heartbeat PRIVATE nlohmann_json::nlohmann_json
 add_test(NAME worker_heartbeat_reference COMMAND test_worker_heartbeat ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worker_heartbeat_cases.json)
 add_executable(test_worker_lifecycle_http tests/test_worker_lifecycle_http.cpp)
 target_link_libraries(test_worker_lifecycle_http PRIVATE ezlocalai_native)
-add_test(NAME worker_lifecycle_http COMMAND test_worker_lifecycle_http ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/lifecycle_tls)
+# The lifecycle test generates its self-signed localhost TLS fixture
+# IN-MEMORY (OpenSSL) — no certificate/key files exist on disk or in image
+# layers (Gemini review of PR #185, security scan 2026-12-27).
+add_test(NAME worker_lifecycle_http COMMAND test_worker_lifecycle_http)
 set_tests_properties(worker_lifecycle_http PROPERTIES TIMEOUT 60)
 add_executable(test_worker_heartbeat_delta tests/test_worker_heartbeat_delta.cpp)
 target_link_libraries(test_worker_heartbeat_delta PRIVATE ezlocalai_native)
