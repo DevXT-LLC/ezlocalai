@@ -1,0 +1,583 @@
+diff --git a/common/speculative-mtp-state.h b/common/speculative-mtp-state.h
+new file mode 100644
+index 00000000..02f86f8e
+--- /dev/null
++++ b/common/speculative-mtp-state.h
+@@ -0,0 +1,272 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++#include <new>
++#include <vector>
++
++// Download only the prefix selectable by acceptance and the bounded rewind tail.
++// Overlapping ranges coalesce, so a verification batch needs one device read.
++struct common_mtp_row_ranges {
++    size_t prefix, tail_begin, tail;
++    common_mtp_row_ranges(size_t count, size_t verify_limit, size_t history_limit)
++        : prefix(std::min(count, verify_limit)), tail_begin(count - std::min(count, history_limit)),
++          tail(count - tail_begin) {
++        if (tail_begin <= prefix) { prefix = count; tail_begin = count; tail = 0; }
++    }
++    size_t offset(size_t row) const { return row < prefix ? row : prefix + row - tail_begin; }
++};
++
++// The hidden predecessor belongs to a NEXT-input boundary, not merely the
++// last invocation of process(). M-RoPE image patches can repeat pos[0], so
++// embedded continuations stay unsealed until the caller supplies the real
++// position immediately after the whole image/audio chunk.
++struct common_mtp_state {
++    struct row_view { int32_t next; const float * data; };
++    struct row { int32_t next; std::vector<float> data; };
++
++    const size_t width;
++    const size_t history_limit;
++    const size_t verify_limit;
++    std::vector<float> pending;
++    int32_t pending_next = 0;
++    bool sealed = true;
++    bool embedded = false;
++    std::vector<row> history;
++    std::vector<float> verify;
++    std::vector<int32_t> verify_next;
++    uint32_t verify_total = 0;
++
++    common_mtp_state(size_t width, size_t history_limit, size_t verify_limit)
++        : width(width), history_limit(std::max<size_t>(2, std::min<size_t>(256, history_limit))),
++          verify_limit(std::max<size_t>(1, verify_limit)), pending(width, 0.0f) {}
++
++    void clear_verify() { verify.clear(); verify_next.clear(); verify_total = 0; }
++    void reset() {
++        std::fill(pending.begin(), pending.end(), 0.0f);
++        pending_next = 0; sealed = true; embedded = false;
++        history.clear(); clear_verify();
++    }
++    void invalidate() {
++        reset(); pending_next = -1; sealed = false;
++    }
++    const float * find(int32_t next) const {
++        if (next < 0) return nullptr;
++        if (sealed && pending_next == next) return pending.data();
++        const auto it = std::lower_bound(history.begin(), history.end(), next,
++                [](const row & value, int32_t key) { return value.next < key; });
++        return it != history.end() && it->next == next ? it->data.data() : nullptr;
++    }
++    const float * predecessor(int32_t next, bool is_embedded) const {
++        if (is_embedded && embedded) return pending.data();
++        return find(next);
++    }
++    const float * prepare(int32_t next, bool is_embedded) {
++        if (next == 0 && !(is_embedded && embedded)) reset();
++        // This binding is allowed only during uninterrupted processing. load()
++        // never restores embedded=true, and request preflight rewinds first.
++        if (!is_embedded && embedded) seal(next);
++        return predecessor(next, is_embedded);
++    }
++    bool rewind(int32_t next) {
++        if (next == 0) { reset(); return true; }
++        const float * source = find(next);
++        if (!source) return false;
++        if (source != pending.data()) std::memcpy(pending.data(), source, width * sizeof(float));
++        history.erase(std::remove_if(history.begin(), history.end(),
++                [next](const row & value) { return value.next > next; }), history.end());
++        pending_next = next; sealed = true; embedded = false; clear_verify();
++        return true;
++    }
++    void put(int32_t next, const float * data) {
++        if (next <= 0) return;
++        auto it = std::lower_bound(history.begin(), history.end(), next,
++                [](const row & value, int32_t key) { return value.next < key; });
++        if (it == history.end() || it->next != next) it = history.insert(it, {next, {}});
++        it->data.resize(width);
++        std::memcpy(it->data.data(), data, width * sizeof(float));
++        while (history.size() > history_limit) history.erase(history.begin());
++    }
++
++    // reader(i) is the ACTUAL target row used by process(). Only the rows that
++    // accept() can select and a small rewind tail need a host-side copy. A
++    // 4096-row prompt must not copy its entire hidden matrix into verify scratch.
++    template<class Reader>
++    void record(int32_t first, size_t count, Reader reader) {
++        if (count == 0) { clear_verify(); return; }
++        history.erase(std::remove_if(history.begin(), history.end(),
++                [first](const row & value) { return value.next > first; }), history.end());
++        const size_t keep = std::min(count, verify_limit);
++        verify.resize(keep * width); verify_next.resize(keep); verify_total = uint32_t(count);
++        for (size_t i = 0; i < keep; ++i) {
++            const auto value = reader(i);
++            verify_next[i] = value.next;
++            std::memcpy(verify.data() + i * width, value.data, width * sizeof(float));
++        }
++        const size_t tail = count > history_limit ? count - history_limit : 0;
++        for (size_t i = tail; i < count; ++i) {
++            const auto value = reader(i);
++            put(value.next, value.data);
++        }
++        const auto last = reader(count - 1);
++        std::memcpy(pending.data(), last.data, width * sizeof(float));
++        pending_next = last.next;
++        sealed = last.next >= 0;
++        embedded = !sealed;
++    }
++    // Shared-KV models only expose hidden rows selected as outputs. A sparse
++    // prefill may expose none, or only its final row; never read absent rows.
++    template<class Output, class Reader>
++    void record_outputs(int32_t first, size_t count, bool shared, Output output, Reader reader) {
++        if (shared && count > 0) {
++            if (!output(count - 1)) { clear_verify(); return; }
++            bool all = true;
++            for (size_t i = 0; i < count; ++i) all = all && output(i);
++            if (!all) {
++                record(first, 1, [&](size_t) { return reader(count - 1); });
++                return;
++            }
++        }
++        record(first, count, reader);
++    }
++    bool accept(uint32_t n) {
++        if (verify_total == 0) return true;
++        const size_t index = std::min<uint32_t>(n, verify_total - 1);
++        if (index >= verify_next.size()) { invalidate(); return false; }
++        const int32_t next = verify_next[index];
++        if (next <= 0) { invalidate(); return false; }
++        std::memcpy(pending.data(), verify.data() + index * width, width * sizeof(float));
++        pending_next = next; sealed = true; embedded = false;
++        history.erase(std::remove_if(history.begin(), history.end(),
++                [next](const row & value) { return value.next > next; }), history.end());
++        put(next, pending.data());
++        return true;
++    }
++    void seal(int32_t next) {
++        if (next < 0) { invalidate(); return; }
++        if (next == 0) { reset(); return; }
++        pending_next = next; sealed = true; embedded = false;
++        put(next, pending.data());
++    }
++    void erase(int32_t first, int32_t end) {
++        const auto removed = [first, end](int32_t next) {
++            return next > first && (end < 0 || next <= end);
++        };
++        history.erase(std::remove_if(history.begin(), history.end(),
++                [&](const row & value) { return removed(value.next); }), history.end());
++        if (sealed && removed(pending_next)) { pending_next = -1; sealed = false; }
++        embedded = false; clear_verify();
++    }
++    void shift(int32_t first, int32_t end, int32_t delta) {
++        const auto moved = [first, end](int32_t next) { return next > first && (end < 0 || next <= end); };
++        const auto shifted = [delta](int32_t value) { return int64_t(value) + delta; };
++        for (const auto & value : history) if (moved(value.next) &&
++                (shifted(value.next) < 0 || shifted(value.next) > INT32_MAX)) { invalidate(); return; }
++        if (sealed && moved(pending_next) && (shifted(pending_next) < 0 || shifted(pending_next) > INT32_MAX)) { invalidate(); return; }
++        for (auto & value : history) if (moved(value.next)) value.next = int32_t(shifted(value.next));
++        if (sealed && moved(pending_next)) pending_next = int32_t(shifted(pending_next));
++        history.erase(std::remove_if(history.begin(), history.end(),
++                [](const row & value) { return value.next <= 0; }), history.end());
++        std::stable_sort(history.begin(), history.end(), [](const row & a, const row & b) { return a.next < b.next; });
++        // Context shifting can place a kept prefix and moved tail at the same
++        // boundary. The moved tail is later in stream order and owns that row.
++        for (size_t i = 1; i < history.size();) {
++            if (history[i - 1].next == history[i].next) history.erase(history.begin() + i - 1);
++            else ++i;
++        }
++        embedded = false; clear_verify();
++    }
++
++    static void u32(std::vector<uint8_t> & out, uint32_t value) {
++        for (int i = 0; i < 4; ++i) out.push_back(uint8_t(value >> (8 * i)));
++    }
++    static bool u32(const std::vector<uint8_t> & in, size_t & cursor, uint32_t & value) {
++        if (in.size() - cursor < 4) return false;
++        value = 0;
++        for (int i = 0; i < 4; ++i) value |= uint32_t(in[cursor++]) << (8 * i);
++        return true;
++    }
++    void save(std::vector<uint8_t> & out) const {
++        out.clear();
++        out.reserve(32 + width * sizeof(float) +
++                (history.size() + verify_next.size()) * (4 + width * sizeof(float)));
++        u32(out, 0x5350544d); // MTPS
++        u32(out, 1); u32(out, uint32_t(width));
++        u32(out, sealed ? 1 : 0); u32(out, uint32_t(pending_next));
++        u32(out, uint32_t(history.size())); u32(out, uint32_t(verify_next.size())); u32(out, verify_total);
++        const auto floats = [&](const float * values, size_t count) {
++            const auto * bytes = reinterpret_cast<const uint8_t *>(values);
++            out.insert(out.end(), bytes, bytes + count * sizeof(float));
++        };
++        floats(pending.data(), width);
++        for (const auto & value : history) { u32(out, uint32_t(value.next)); floats(value.data.data(), width); }
++        for (size_t i = 0; i < verify_next.size(); ++i) {
++            u32(out, uint32_t(verify_next[i])); floats(verify.data() + i * width, width);
++        }
++    }
++    bool restore(const std::vector<uint8_t> & in) {
++        try {
++            if (load(in)) return true;
++        } catch (const std::bad_alloc &) {
++            // The GPU payload may already have changed conversations. Do not
++            // leave the old predecessor eligible when parsing cannot allocate.
++        }
++        invalidate();
++        return false;
++    }
++    // Parse transactionally; the public restore wrapper invalidates on failure
++    // because the GPU states may already have switched to another conversation.
++    bool load(const std::vector<uint8_t> & in) {
++        static_assert(sizeof(float) == 4, "MTP state requires 32-bit float rows");
++        size_t cursor = 0;
++        uint32_t magic, version, saved_width, flags, next, n_history, n_verify, total;
++        if (!u32(in,cursor,magic) || !u32(in,cursor,version) || !u32(in,cursor,saved_width) ||
++            !u32(in,cursor,flags) || !u32(in,cursor,next) || !u32(in,cursor,n_history) ||
++            !u32(in,cursor,n_verify) || !u32(in,cursor,total)) return false;
++        if (magic != 0x5350544d || version != 1 || saved_width != width || flags > 1 ||
++            n_history > history_limit || n_verify > verify_limit || n_verify > total ||
++            (total != 0 && n_verify != std::min<size_t>(total, verify_limit)) ||
++            (flags && next > uint32_t(INT32_MAX)) || (!flags && next != UINT32_MAX)) return false;
++        if (width > (std::numeric_limits<size_t>::max() - 32) / sizeof(float)) return false;
++        const size_t row_bytes = width * sizeof(float);
++        const size_t records = size_t(n_history) + n_verify;
++        if (records > (std::numeric_limits<size_t>::max() - 32 - row_bytes) / (4 + row_bytes) ||
++            in.size() != 32 + row_bytes + records * (4 + row_bytes)) return false;
++        common_mtp_state parsed(width, history_limit, verify_limit);
++        parsed.pending_next = int32_t(next); parsed.sealed = flags != 0; parsed.embedded = false;
++        std::memcpy(parsed.pending.data(), in.data() + cursor, row_bytes); cursor += row_bytes;
++        int32_t previous = 0;
++        for (size_t i = 0; i < n_history; ++i) {
++            uint32_t boundary;
++            if (!u32(in,cursor,boundary) || boundary > uint32_t(INT32_MAX) || int32_t(boundary) <= previous) return false;
++            previous = int32_t(boundary);
++            if (parsed.sealed && previous > parsed.pending_next) return false;
++            parsed.history.push_back({previous, std::vector<float>(width)});
++            std::memcpy(parsed.history.back().data.data(), in.data() + cursor, row_bytes); cursor += row_bytes;
++        }
++        parsed.verify.resize(size_t(n_verify) * width); parsed.verify_next.resize(n_verify); parsed.verify_total = total;
++        for (size_t i = 0; i < n_verify; ++i) {
++            uint32_t boundary;
++            if (!u32(in,cursor,boundary) || (boundary > uint32_t(INT32_MAX) && boundary != UINT32_MAX)) return false;
++            parsed.verify_next[i] = int32_t(boundary);
++            std::memcpy(parsed.verify.data() + i * width, in.data() + cursor, row_bytes); cursor += row_bytes;
++        }
++        if (parsed.sealed) {
++            if (parsed.pending_next == 0) {
++                const std::vector<float> zeros(width, 0.0f);
++                if (!parsed.history.empty() || parsed.verify_total != 0 ||
++                    std::memcmp(parsed.pending.data(), zeros.data(), row_bytes) != 0) return false;
++            } else {
++                const auto it = std::lower_bound(parsed.history.begin(), parsed.history.end(), parsed.pending_next,
++                        [](const row & value, int32_t key) { return value.next < key; });
++                if (it == parsed.history.end() || it->next != parsed.pending_next ||
++                    std::memcmp(it->data.data(), parsed.pending.data(), row_bytes) != 0) return false;
++            }
++        }
++        pending.swap(parsed.pending); history.swap(parsed.history); verify.swap(parsed.verify); verify_next.swap(parsed.verify_next);
++        pending_next = parsed.pending_next; sealed = parsed.sealed; embedded = false; verify_total = parsed.verify_total;
++        return true;
++    }
++};
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 1a39ec10..6e4dfd0d 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -10,6 +10,7 @@
+ #include "ngram-map.h"
+ #include "ngram-mod.h"
+ #include "sampling.h"
++#include "speculative-mtp-state.h"
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -217,6 +218,10 @@ struct common_speculative_impl {
+     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
+     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
+     virtual void set_state(llama_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {}
++    virtual bool rewind_state(llama_seq_id /*seq_id*/, llama_pos /*next*/) { return true; }
++    virtual void seal_state(llama_seq_id /*seq_id*/, llama_pos /*next*/) {}
++    virtual void erase_state(llama_seq_id /*seq_id*/, llama_pos /*first*/, llama_pos /*end*/) {}
++    virtual void shift_state(llama_seq_id /*seq_id*/, llama_pos /*first*/, llama_pos /*end*/, llama_pos /*delta*/) {}
+ };
+ 
+ struct common_speculative_impl_draft_dfly final : public common_speculative_impl {
+@@ -2064,25 +2069,20 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+     // Per-sequence cross-batch carryover: pair (h_p, x_{p+1}) at MTP pos p+1.
+     // The last h-row of one process() call needs the first token of the NEXT
+     // call to pair with, so it's stashed here until that next call fires.
+-    std::vector<std::vector<float>> pending_h;   // [n_seq][n_embd]
++    std::vector<common_mtp_state> carry;
+ 
+     std::vector<int32_t> i_batch_beg;
+     std::vector<int32_t> i_batch_end;
+ 
+-    // Hidden rows from the most recent target verification batch, grouped by seq.
+-    // Row 0 corresponds to the sampled token, row N to the Nth accepted draft token.
+-    std::vector<std::vector<float>> verify_h;
+-    std::vector<int32_t> verify_h_rows;
+-
+     std::vector<int>                i_last;
+     std::vector<std::vector<float>> chain_h;
+ 
+     // target h rows on the device (llama_set_embeddings_nextn_dev): the catch-up in process() reads row k - 1 of the last
+-    // target decode in place, and row n_batch_tgt + seq_id for the first token of seq_id, uploaded from pending_h
+-    // pending_h stays on the host: process() and accept() fetch it before the next target decode overwrites the rows
++    // target decode in place, and row n_batch_tgt + seq_id for the first token of seq_id, uploaded from the position-checked carry
++    // Position-aware host rows remain available across cache restore and rollback.
+     bool    dev_rows    = false;
+     int32_t n_batch_tgt = 0;
+-    std::vector<int32_t> verify_row0; // [n_seq] device row of the first verify row, see verify_h_rows
++    std::vector<float> host_rows; // bounded checkpoint/verification rows, not the full target matrix
+ 
+     common_speculative_impl_draft_mtp(const common_params_speculative & params, uint32_t n_seq)
+         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_MTP, n_seq, params.draft.n_max)
+@@ -2150,17 +2150,16 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+         }
+         this->n_max = this->params.n_max;
+ 
+-        pending_h.assign(n_seq, std::vector<float>(n_embd, 0.0f));
++        const size_t verify_limit = size_t(std::max(0, common_speculative_n_max(&params))) + 1;
++        const size_t history_limit = verify_limit + size_t(llama_n_rs_seq(ctx_tgt)) + 1;
++        carry.reserve(n_seq);
++        for (uint32_t i = 0; i < n_seq; ++i) carry.emplace_back(n_embd, history_limit, verify_limit);
+ 
+         i_last.assign(n_seq, -1);
+         i_batch_beg.assign(n_seq, -1);
+         i_batch_end.assign(n_seq, -1);
+ 
+-        verify_h.assign(n_seq, {});
+-        verify_h_rows.assign(n_seq, 0);
+-
+         n_batch_tgt = (int32_t) llama_n_batch(ctx_tgt);
+-        verify_row0.assign(n_seq, -1);
+ 
+         // shared memory and chained heads keep the host rows
+         if (!is_mem_shared && !chain_heads) {
+@@ -2241,7 +2240,16 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+         auto * ctx_tgt = this->params.ctx_tgt;
+         auto * ctx_dft = this->params.ctx_dft;
+ 
+-        const size_t row_bytes = (size_t) n_embd * sizeof(float);
++        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
++            if (i_batch_beg[seq_id] < 0 || is_mem_shared) continue;
++            const auto & first = batch_in.tokens[i_batch_beg[seq_id]];
++            const bool embedded = first.id == LLAMA_TOKEN_NULL;
++            if (!carry[seq_id].prepare(first.pos[0], embedded)) {
++                SPC_ERR("missing MTP predecessor at input boundary %d for seq %d; resume must be prepared before target decode\n",
++                        first.pos[0], seq_id);
++                return false;
++            }
++        }
+ 
+         // if kv is shared with target (e.g Gemma4), then we can skip this catch-up decode
+         if (!is_mem_shared) {
+@@ -2257,7 +2265,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                 GGML_ASSERT(n_tokens <= n_batch_tgt && "the target batch exceeds the h_nextn device buffer");
+                 for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+                     if (i_batch_beg[seq_id] >= 0) {
+-                        llama_set_embeddings_nextn_rows(ctx_tgt, n_batch_tgt + seq_id, 1, pending_h[seq_id].data());
++                        if (!llama_set_embeddings_nextn_rows(ctx_tgt, n_batch_tgt + seq_id, 1,
++                                carry[seq_id].predecessor(batch_in.tokens[i_batch_beg[seq_id]].pos[0],
++                                    batch_in.tokens[i_batch_beg[seq_id]].id == LLAMA_TOKEN_NULL))) return false;
+                     }
+                 }
+             }
+@@ -2285,7 +2295,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                 }
+ 
+                 const float * h_row = k == i_batch_beg[seq_id]
+-                    ? pending_h[seq_id].data()
++                    ? carry[seq_id].predecessor(t.pos[0], t.id == LLAMA_TOKEN_NULL)
+                     : h_tgt + (size_t) (k - 1) * n_embd;
+ 
+                 batch.set_embd_state(idx, { h_row, 1, (size_t) n_embd });
+@@ -2328,37 +2338,24 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                 continue;
+             }
+ 
+-            const int32_t n_rows = i_batch_end[seq_id] - i_batch_beg[seq_id] + 1;
+-            if (is_mem_shared && !batch_in.tokens[i_batch_end[seq_id]].output) {
+-                verify_h_rows[seq_id] = 0;
+-                continue;
+-            }
+-
+-            const bool all_rows_output = std::all_of(
+-                    batch_in.tokens.begin() + i_batch_beg[seq_id],
+-                    batch_in.tokens.begin() + i_batch_end[seq_id] + 1,
+-                    [](const common_batch::token & token) { return token.output; });
+-            const int32_t h_rows = is_mem_shared && !all_rows_output ? 1 : n_rows;
+-            const int32_t h_offset = is_mem_shared && !all_rows_output ? i_batch_end[seq_id] : i_batch_beg[seq_id];
+-
+-            verify_h_rows[seq_id] = h_rows;
+-
++            const int32_t begin = i_batch_beg[seq_id];
++            const int32_t n_rows = i_batch_end[seq_id] - begin + 1;
++            const auto ranges = common_mtp_row_ranges(n_rows, carry[seq_id].verify_limit, carry[seq_id].history_limit);
+             if (dev_rows) {
+-                // the rows stay on the device until the next target decode, only the pending row comes to the host
+-                verify_row0[seq_id] = h_offset;
+-                llama_get_embeddings_nextn_rows(ctx_tgt, h_offset + h_rows - 1, 1, pending_h[seq_id].data());
+-                continue;
+-            }
+-
+-            verify_h[seq_id].resize((size_t) h_rows * n_embd);
+-
+-            for (int32_t i = 0; i < h_rows; ++i) {
+-                const float * h = llama_get_embeddings_nextn_ith(ctx_tgt, h_offset + i);
+-                std::memcpy(verify_h[seq_id].data() + (size_t) i * n_embd, h, row_bytes);
+-            }
+-
+-            std::memcpy(pending_h[seq_id].data(),
+-                    verify_h[seq_id].data() + (size_t) (h_rows - 1) * n_embd, row_bytes);
++                host_rows.resize((ranges.prefix + ranges.tail) * n_embd);
++                if (!llama_get_embeddings_nextn_rows(ctx_tgt, begin, ranges.prefix, host_rows.data()) ||
++                    (ranges.tail && !llama_get_embeddings_nextn_rows(ctx_tgt, begin + ranges.tail_begin,
++                        ranges.tail, host_rows.data() + ranges.prefix * n_embd))) return false;
++            }
++            carry[seq_id].record_outputs(batch_in.tokens[begin].pos[0], n_rows, is_mem_shared,
++                    [&](size_t i) { return batch_in.tokens[begin + i].output; },
++                    [&](size_t i) {
++                        const auto & token = batch_in.tokens[begin + i];
++                        const int32_t next = token.id == LLAMA_TOKEN_NULL ? -1 : token.pos[0] + 1;
++                        const float * h = dev_rows ? host_rows.data() + ranges.offset(i) * n_embd
++                                : llama_get_embeddings_nextn_ith(ctx_tgt, begin + i);
++                        return common_mtp_state::row_view { next, h };
++                    });
+         }
+ 
+         return true;
+@@ -2379,6 +2376,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+             if (!dp.drafting) {
+                 continue;
+             }
++            if (!carry[seq_id].rewind(dp.pos0)) {
++                SPC_ERR("cannot draft without MTP predecessor at boundary %d for seq %d\n", dp.pos0, seq_id);
++                dp.result->clear();
++                continue;
++            }
+ 
+             n_drafting++;
+             drafting[seq_id] = true;
+@@ -2398,12 +2400,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+             }
+ 
+             const int32_t idx = batch.add(dp.id_last, dp.pos0, seq_id, true);
+-            batch.set_embd_state(idx, { pending_h[seq_id].data(), 1, (size_t) n_embd });
++            batch.set_embd_state(idx, { carry[seq_id].pending.data(), 1, (size_t) n_embd });
+ 
+             i_last[seq_id] = idx;
+ 
+             if (chain_heads) {
+-                chain_h[seq_id].assign(pending_h[seq_id].begin(), pending_h[seq_id].end());
++                chain_h[seq_id].assign(carry[seq_id].pending.begin(), carry[seq_id].pending.end());
+             }
+         }
+ 
+@@ -2534,45 +2536,36 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+         if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
+             return;
+         }
+-
+-        const int32_t n_rows = verify_h_rows[seq_id];
+-        if (n_rows <= 0) {
+-            return;
++        if (!carry[seq_id].accept(n_accepted)) {
++            SPC_ERR("MTP acceptance exceeds the saved verification rows for seq %d\n", seq_id);
+         }
+-
+-        const int32_t i_h = std::min<int32_t>(n_accepted, n_rows - 1);
+-        if (dev_rows) {
+-            // process() already fetched the last row
+-            if (i_h != n_rows - 1) {
+-                llama_get_embeddings_nextn_rows(params.ctx_tgt, verify_row0[seq_id] + i_h, 1, pending_h[seq_id].data());
+-            }
+-            return;
+-        }
+-        const size_t row_bytes = (size_t) n_embd * sizeof(float);
+-        std::memcpy(pending_h[seq_id].data(), verify_h[seq_id].data() + (size_t) i_h * n_embd, row_bytes);
+     }
+-
+     bool get_state(llama_seq_id seq_id, std::vector<uint8_t> & data) const override {
+-        if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
++        if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) return false;
++        try {
++            carry[seq_id].save(data);
++            return true;
++        } catch (const std::bad_alloc &) {
++            data.clear();
++            SPC_WRN("could not allocate MTP CPU snapshot for seq %d; cached state will require safe replay\n", seq_id);
+             return false;
+         }
+-
+-        const size_t row_bytes = (size_t) n_embd * sizeof(float);
+-        data.resize(row_bytes);
+-        std::memcpy(data.data(), pending_h[seq_id].data(), row_bytes);
+-        return true;
+     }
+-
+     void set_state(llama_seq_id seq_id, const std::vector<uint8_t> & data) override {
+-        if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
+-            return;
+-        }
+-
+-        const size_t row_bytes = (size_t) n_embd * sizeof(float);
+-        if (data.size() != row_bytes) {
+-            return;
+-        }
+-        std::memcpy(pending_h[seq_id].data(), data.data(), row_bytes);
++        if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) return;
++        carry[seq_id].restore(data);
++    }
++    bool rewind_state(llama_seq_id seq_id, llama_pos next) override {
++        return seq_id >= 0 && seq_id < (llama_seq_id) n_seq && carry[seq_id].rewind(next);
++    }
++    void seal_state(llama_seq_id seq_id, llama_pos next) override {
++        if (seq_id >= 0 && seq_id < (llama_seq_id) n_seq) carry[seq_id].seal(next);
++    }
++    void erase_state(llama_seq_id seq_id, llama_pos first, llama_pos end) override {
++        if (seq_id >= 0 && seq_id < (llama_seq_id) n_seq) carry[seq_id].erase(first, end);
++    }
++    void shift_state(llama_seq_id seq_id, llama_pos first, llama_pos end, llama_pos delta) override {
++        if (seq_id >= 0 && seq_id < (llama_seq_id) n_seq) carry[seq_id].shift(first, end, delta);
+     }
+ };
+ 
+@@ -3859,6 +3852,21 @@ void common_speculative_set_state(common_speculative * spec, llama_seq_id seq_id
+     }
+ }
+ 
++bool common_speculative_rewind_state(common_speculative * spec, llama_seq_id seq_id, llama_pos next) {
++    if (!spec) return true;
++    for (auto & impl : spec->impls) if (!impl->rewind_state(seq_id, next)) return false;
++    return true;
++}
++void common_speculative_seal_state(common_speculative * spec, llama_seq_id seq_id, llama_pos next) {
++    if (spec) for (auto & impl : spec->impls) impl->seal_state(seq_id, next);
++}
++void common_speculative_erase_state(common_speculative * spec, llama_seq_id seq_id, llama_pos first, llama_pos end) {
++    if (spec) for (auto & impl : spec->impls) impl->erase_state(seq_id, first, end);
++}
++void common_speculative_shift_state(common_speculative * spec, llama_seq_id seq_id, llama_pos first, llama_pos end, llama_pos delta) {
++    if (spec) for (auto & impl : spec->impls) impl->shift_state(seq_id, first, end, delta);
++}
++
+ void common_speculative_print_stats(const common_speculative * spec) {
+     if (spec == nullptr) {
+         return;
+diff --git a/common/speculative.h b/common/speculative.h
+index 949114f3..4ec942af 100644
+--- a/common/speculative.h
++++ b/common/speculative.h
+@@ -99,6 +99,14 @@ void common_speculative_accept(common_speculative * spec, llama_seq_id, uint16_t
+ bool common_speculative_get_state(common_speculative * spec, llama_seq_id seq_id, std::vector<uint8_t> & data);
+ void common_speculative_set_state(common_speculative * spec, llama_seq_id seq_id, const std::vector<uint8_t> & data);
+ 
++// Prepare a cached boundary BEFORE target evaluation. False requires an older
++// compatible checkpoint or full target/draft reset; never substitute a row.
++bool common_speculative_rewind_state(common_speculative * spec, llama_seq_id seq_id, llama_pos next);
++// M-RoPE image positions can repeat; seal only after the complete media chunk.
++void common_speculative_seal_state(common_speculative * spec, llama_seq_id seq_id, llama_pos next);
++void common_speculative_erase_state(common_speculative * spec, llama_seq_id seq_id, llama_pos first, llama_pos end);
++void common_speculative_shift_state(common_speculative * spec, llama_seq_id seq_id, llama_pos first, llama_pos end, llama_pos delta);
++
+ // print statistics about the speculative decoding
+ void common_speculative_print_stats(const common_speculative * spec);
+ 

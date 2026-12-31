@@ -3,7 +3,7 @@
 namespace ezlocalai {
 // Native llama.cpp engine: release v1.2.0. This is newer than the Python
 // reference's xllamacpp engine (aa94f2086, b11549, in scripts/build_xllamacpp.py).
-inline constexpr char llama_cpp_reference_revision[] = "7b923e60af99239b876f33c192b736623ab573cf";
+inline constexpr char llama_cpp_reference_revision[] = "f1abd29bce8675f9c57a8d970e8a520b37f87b2a";
 inline constexpr char xllamacpp_reference_revision[] = "64fbe0fe7c407d5d6418bc794d89cf553736d9e3";
 // Versioneer metadata in the pinned binding's source archive.
 inline constexpr char xllamacpp_reference_version[] = "2026.10.11549";

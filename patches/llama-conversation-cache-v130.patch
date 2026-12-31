@@ -1,0 +1,29 @@
+diff --git a/tools/server/server-schema.cpp b/tools/server/server-schema.cpp
+index e111e983..177eb179 100644
+--- a/tools/server/server-schema.cpp
++++ b/tools/server/server-schema.cpp
+@@ -33,6 +33,12 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
+     add((new field_bool("cache_prompt", params.cache_prompt))
+         ->set_desc("Re-use KV cache from a previous request if possible. This way the common prefix does not have to be re-processed, only the suffix that differs between the requests"));
+ 
++    add((new field_str("prompt_cache_key"))
++        ->set_desc("Preserve conversation state when switching named prompt caches")
++        ->set_handler([&](field_eval_context & ctx, const json & data) {
++            ctx.params.prompt_cache_key = data.at("prompt_cache_key").get<std::string>();
++        }));
++
+     add((new field_bool("return_tokens", params.return_tokens))
+         ->set_desc("Return the raw generated token ids in the `tokens` field"));
+ 
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 9462e74f..8a07ebcd 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -81,6 +81,7 @@ struct task_params {
+     bool stream          = false;
+     bool include_usage   = false;
+     bool cache_prompt    = true; // remember the prompt to avoid reprocessing all prompt
++    std::string prompt_cache_key; // conversation hint, not model input
+     bool return_tokens   = false;
+     bool return_progress = false;
+ 

@@ -8,14 +8,14 @@ string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef nonce)
 set(root "${TEST_ROOT}/managed-patch-test-${nonce}")
 set(copy "${root}/source")
 set(out "${root}/metadata")
-set(pin 7b923e60af99239b876f33c192b736623ab573cf)
+set(pin f1abd29bce8675f9c57a8d970e8a520b37f87b2a)
 set(v111 1579b02545274244eb159d204218d8dfab37baf0)
 set(qwen4_snapshot 59b716523f1ba73be12a9f0f51eb4c072b7fa523)
 set(v110 171527522610996f5f0acf12334e185156ca8f44)
 set(v100 b1b770d90d94cad9e9ea5b993bdbc383a522fb28)
-set(stack llama-conversation-cache-v110 llama-cache-restore-atomic-v110 llama-cache-storage-v110
-    llama-mtp-resume-v110 llama-checkpoint-coverage-qwen4 llama-checkpoint-entry-window
-    llama-cache-retention-v120 llama-cuda-q4-kv-fusion-v120 llama-prefix-anchor-v110)
+set(stack llama-conversation-cache-v130 llama-cache-restore-atomic-v130 llama-cache-storage-v130
+    llama-mtp-resume-v130 llama-checkpoint-coverage-v130 llama-checkpoint-entry-window-v130
+    llama-cache-retention-v130 llama-cuda-q4-kv-fusion-v130 llama-prefix-anchor-v130)
 get_filename_component(native_root "${PATCH_DIR}/.." ABSOLUTE)
 foreach(platform cpu cuda rocm jetson)
     file(READ "${native_root}/${platform}.Dockerfile" dockerfile)
