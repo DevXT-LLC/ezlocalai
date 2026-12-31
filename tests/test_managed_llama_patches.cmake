@@ -37,7 +37,7 @@ foreach(profile "" -cuda -gb10 -rocm -rpi)
         message(FATAL_ERROR "Compose${profile} engine pin is inconsistent")
     endif()
 endforeach()
-set(first "${PATCH_DIR}/llama-conversation-cache-v110.patch")
+set(first "${PATCH_DIR}/llama-conversation-cache-v130.patch")
 file(MAKE_DIRECTORY "${root}" "${out}")
 execute_process(COMMAND git clone --shared --no-checkout --quiet "${SOURCE_DIR}" "${copy}"
     COMMAND_ERROR_IS_FATAL ANY)
