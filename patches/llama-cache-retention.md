@@ -1,9 +1,12 @@
 # Retain shared conversation checkpoints within the actual byte budget
 
 The seventh managed patch controls checkpoint admission and accounting.
-For v1.2.0, `llama-cache-retention-v120.patch` replaces upstream's new
-reverse scan with the existing bounded admission helper. The prefix-anchor
-patch then protects the earliest useful checkpoint during eviction.
+For v1.3.0, `llama-cache-retention-v130.patch` ports the bounded admission
+helper, shared-backing deduplication, and LRU victim selection to upstream's
+updated `server-slot-sched` cache. For v1.2.0, `llama-cache-retention-v120.patch`
+replaces upstream's new reverse scan with the existing bounded admission helper.
+The prefix-anchor patch then protects the earliest useful checkpoint during
+eviction.
 
 ## Shared backing accounting
 

@@ -1,5 +1,47 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 02467d7..aa0209b 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -436,7 +436,8 @@ struct server_slot {
+     slot_state   preempt_state = SLOT_STATE_IDLE;
+     uint64_t     preempt_epoch = 0;
+ 
+-    bool prompt_save(server_prompt_cache & prompt_cache) const {
++    bool prompt_save(server_prompt_cache & prompt_cache, const server_task * requested = nullptr,
++                     const std::vector<common_adapter_lora_info> & lora = {}) const {
+         if (prompt.tokens.size() == 0) {
+             return false;
+         }
+@@ -451,7 +452,7 @@ struct server_slot {
+         SRV_TRC(" - saving prompt with length %d, total state size = %.3f MiB (draft: %.3f MiB)\n",
+                 (int) prompt.tokens.size(), cur_size / (1024.0 * 1024.0), cur_size_dft / (1024.0 * 1024.0));
+ 
+-        auto * cur = prompt_cache.alloc(prompt, cur_size_tgt, cur_size_dft);
++        auto * cur = prompt_cache.alloc(prompt, cur_size_tgt, cur_size_dft, requested, lora);
+         if (cur == nullptr) {
+             return false;
+         }
+@@ -2012,6 +2013,7 @@ private:
+             info.audio_wait = slot.audio_wait;
+             info.preempt_epoch = slot.preempt_epoch;
+             info.n_preempt_tokens = (int32_t) slot.preempt_tokens.size();
++            info.task_prev = slot.task_prev.get();
+ 
+             res.push_back(info);
+         }
+@@ -2136,9 +2138,8 @@ private:
+ 
+         const int64_t t_start = ggml_time_us();
+ 
+-        slot.prompt_save(*prompt_cache);
+-
+         const auto lora = get_task_lora(task);
++        slot.prompt_save(*prompt_cache, &task, lora);
+ 
+         if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
+             slot.prompt_clear();
 diff --git a/tools/server/server-schema.cpp b/tools/server/server-schema.cpp
-index e111e983..177eb179 100644
+index e111e98..177eb17 100644
 --- a/tools/server/server-schema.cpp
 +++ b/tools/server/server-schema.cpp
 @@ -33,6 +33,12 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
@@ -15,8 +57,190 @@ index e111e983..177eb179 100644
      add((new field_bool("return_tokens", params.return_tokens))
          ->set_desc("Return the raw generated token ids in the `tokens` field"));
  
+diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
+index a76fa20..630b7ba 100644
+--- a/tools/server/server-slot-sched.cpp
++++ b/tools/server/server-slot-sched.cpp
+@@ -696,7 +696,8 @@ size_t server_prompt_cache::n_tokens() const {
+     return res;
+ }
+ 
+-server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & prompt, size_t state_size_tgt, size_t state_size_dft) {
++server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & prompt, size_t state_size_tgt, size_t state_size_dft,
++        const server_task * requested, const std::vector<common_adapter_lora_info> & lora) {
+     // first check if the current state is contained fully in the cache
+     for (auto it = states.begin(); it != states.end(); ++it) {
+         const int cur_lcp_len = it->prompt.tokens.get_common_prefix(prompt.tokens);
+@@ -722,11 +723,19 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+         return nullptr;
+     }
+ 
++    // Keep the best incoming state available while saving the outgoing slot.
++    int incoming_lcp = 0;
++    const auto protected_state = requested ? find_better(prompt, requested->tokens, lora, incoming_lcp) : states.cend();
++    if (limit_size > 0 && protected_state != states.cend() && protected_state->size() > limit_size - state_size_new) {
++        SRV_WRN("%s", " - insufficient cache room to save outgoing state while preserving requested prompt; skipping save\n");
++        return nullptr;
++    }
++
+     // remove any cached prompts that are fully contained in the current prompt
+     for (auto it = states.begin(); it != states.end();) {
+         const int len = it->prompt.tokens.get_common_prefix(prompt.tokens);
+ 
+-        if (len == (int) it->prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora)) {
++        if (it != protected_state && len == (int) it->prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora)) {
+             SRV_TRC(" - removing obsolete cached prompt with length %d\n", len);
+ 
+             it = states.erase(it);
+@@ -738,10 +747,18 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+     if (limit_size > 0) {
+         // make room before allocating the new vectors to avoid breaching the limit
+         while (!states.empty() && size() + state_size_new > limit_size) {
++            auto victim = states.begin();
++            if (victim == protected_state) {
++                ++victim;
++            }
++            if (victim == states.end()) {
++                return nullptr;
++            }
+             SRV_WRN(" - making room for prompt cache entry, removing oldest entry (size = %.3f MiB)\n",
+-                    states.front().size() / (1024.0 * 1024.0));
++                    victim->size() / (1024.0 * 1024.0));
+ 
+-            pop_oldest();
++            save_to_disk(*victim);
++            states.erase(victim);
+         }
+     }
+ 
+@@ -793,15 +810,36 @@ void server_prompt_cache::pop_oldest() {
+ }
+ 
+ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int & lcp, float & f_keep_best) const {
++    const auto effective_reusable_tokens = [](const server_prompt & candidate, int lcp_cur) {
++        if (lcp_cur <= 0 || candidate.tokens.empty()) {
++            return 0;
++        }
++        // Without checkpoints (pure KV cache), or when the entire cached prompt
++        // matches without rewinding, all lcp_cur tokens are reusable.
++        if (candidate.checkpoints.empty() || lcp_cur == (int) candidate.tokens.size()) {
++            return lcp_cur;
++        }
++        // With checkpoints, rewinding a recurrent/hybrid state is bounded by the
++        // latest checkpoint whose token boundary and position fit within lcp_cur.
++        const llama_pos pos_next = candidate.tokens.pos_next(lcp_cur);
++        int best_ckpt = 0;
++        for (const auto & ckpt : candidate.checkpoints) {
++            if (!ckpt || ckpt->n_tokens <= 0) {
++                continue;
++            }
++            if (ckpt->n_tokens <= lcp_cur && ckpt->pos_max <= pos_next) {
++                best_ckpt = std::max(best_ckpt, (int) ckpt->n_tokens);
++            }
++        }
++        return best_ckpt;
++    };
++
+     // a prompt made with another lora config is cleared before the new one starts, so it counts as empty
+     const bool is_empty = prompt.tokens.empty() || lora_should_clear_cache(prompt.lora, lora_new);
+ 
+     lcp = is_empty ? 0 : prompt.tokens.get_common_prefix(tokens_new);
+-
+     f_keep_best = is_empty ? -1.0f : float(lcp) / prompt.tokens.size();
+-    float f_sim_best = float(lcp) / tokens_new.size();
+-
+-    SRV_TRC(" - looking for better prompt, base f_keep = %.3f, f_sim = %.3f\n", f_keep_best, f_sim_best);
++    int best_reuse = is_empty ? 0 : effective_reusable_tokens(prompt, lcp);
+ 
+     auto it_best = states.cend();
+ 
+@@ -812,26 +850,29 @@ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_b
+             continue;
+         }
+ 
++        if (it->prompt.tokens.empty()) {
++            continue;
++        }
++
+         const int lcp_cur = it->prompt.tokens.get_common_prefix(tokens_new);
+ 
+-        const float f_keep_cur = float(lcp_cur) / it->prompt.tokens.size();
+-        const float f_sim_cur  = float(lcp_cur) / tokens_new.size();
++        // Allow long shared prefixes (e.g. 15-30K system prompt inside a 150K+
++        // cached conversation) even when lcp_cur / cached_len < 0.25.
++        if (lcp_cur < 2048 && float(lcp_cur) / it->prompt.tokens.size() < 0.25f) {
++            continue;
++        }
+ 
+-        SRV_TRC("   - prompt with length %7zu, lcp = %7d, f_keep = %.3f, f_sim = %.3f\n", it->prompt.tokens.size(), lcp_cur, f_keep_cur, f_sim_cur);
++        const int reuse_cur = effective_reusable_tokens(it->prompt, lcp_cur);
+ 
+-        if (is_better_match(lcp_cur, f_keep_cur, lcp, f_keep_best)) {
+-            f_keep_best = f_keep_cur;
+-            f_sim_best  = f_sim_cur;
++        if (reuse_cur > best_reuse || (it_best != states.cend() && reuse_cur == best_reuse && reuse_cur > 0 && lcp_cur > lcp)) {
++            best_reuse  = reuse_cur;
+             lcp         = lcp_cur;
++            f_keep_best = float(lcp_cur) / it->prompt.tokens.size();
+ 
+             it_best = it;
+         }
+     }
+ 
+-    if (it_best != states.cend()) {
+-        SRV_TRC(" - found better prompt with f_keep = %.3f, f_sim = %.3f\n", f_keep_best, f_sim_best);
+-    }
+-
+     return it_best;
+ }
+ 
+@@ -1104,6 +1145,13 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
+         return { ret->id, false };
+     }
+ 
++    // Preserve the previous conversation even when the new prompt shares its prefix
++    // or when an unnamed request displaces a named resident conversation.
++    if (ret->task_prev && !ret->prompt->tokens.empty() &&
++            (!task.params.prompt_cache_key.empty() || !ret->task_prev->params.prompt_cache_key.empty())) {
++        update_cache = update_cache || task.params.prompt_cache_key != ret->task_prev->params.prompt_cache_key;
++    }
++
+     // the checks above only tell if the outgoing state is worth saving
+     // the cache can still hold a better start for this task, so ask it
+     update_cache = update_cache || prompt_cache->has_better(*ret->prompt, task.tokens, lora, ret->n_ctx);
+diff --git a/tools/server/server-slot-sched.h b/tools/server/server-slot-sched.h
+index f32a470..cad67bb 100644
+--- a/tools/server/server-slot-sched.h
++++ b/tools/server/server-slot-sched.h
+@@ -192,12 +192,17 @@ struct server_prompt_cache {
+ 
+     size_t n_tokens() const;
+ 
+-    server_prompt_cache_state * alloc(const server_prompt & prompt, size_t state_size_main, size_t state_size_drft);
++    server_prompt_cache_state * alloc(const server_prompt & prompt, size_t state_size_main, size_t state_size_drft,
++        const server_task * requested = nullptr, const std::vector<common_adapter_lora_info> & lora = {});
+ 
+     // the cached state that is a better starting point than `prompt` for `tokens_new`, states.end() if none
+     // lcp: the common prefix of that state with `tokens_new`
+     // lora_new: the lora config of the new prompt, the states made with another config are skipped
+     std::list<server_prompt_cache_state>::const_iterator find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int & lcp, float & f_keep_best) const;
++    std::list<server_prompt_cache_state>::const_iterator find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int & lcp) const {
++        float f_keep_best = -1.0f;
++        return find_better(prompt, tokens_new, lora_new, lcp, f_keep_best);
++    }
+ 
+     // true if load() can find a better starting point than `prompt`, in the RAM or on disk
+     bool has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int32_t n_ctx_slot) const;
+@@ -242,6 +247,7 @@ struct server_slot_info {
+     bool audio_wait = false;
+     uint64_t preempt_epoch = 0; // number of released requests when it was paused
+     int32_t n_preempt_tokens = 0; // tokens that a paused request has to recompute
++    const server_task * task_prev = nullptr;
+ };
+ 
+ struct server_slot_plan {
 diff --git a/tools/server/server-task.h b/tools/server/server-task.h
-index 9462e74f..8a07ebcd 100644
+index 9462e74..8a07ebc 100644
 --- a/tools/server/server-task.h
 +++ b/tools/server/server-task.h
 @@ -81,6 +81,7 @@ struct task_params {

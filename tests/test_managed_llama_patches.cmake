@@ -9,6 +9,7 @@ set(root "${TEST_ROOT}/managed-patch-test-${nonce}")
 set(copy "${root}/source")
 set(out "${root}/metadata")
 set(pin f1abd29bce8675f9c57a8d970e8a520b37f87b2a)
+set(v120 7b923e60af99239b876f33c192b736623ab573cf)
 set(v111 1579b02545274244eb159d204218d8dfab37baf0)
 set(qwen4_snapshot 59b716523f1ba73be12a9f0f51eb4c072b7fa523)
 set(v110 171527522610996f5f0acf12334e185156ca8f44)
@@ -44,7 +45,7 @@ execute_process(COMMAND git clone --shared --no-checkout --quiet "${SOURCE_DIR}"
 # Shallow release checkouts do not propagate unreferenced old-pin objects when
 # cloned; fetch them explicitly from the local source, never from the network.
 execute_process(COMMAND git -C "${copy}" fetch --quiet --update-shallow "${SOURCE_DIR}"
-    "${pin}" "${v111}" "${qwen4_snapshot}" "${v110}" "${v100}"
+    "${pin}" "${v120}" "${v111}" "${qwen4_snapshot}" "${v110}" "${v100}"
     620d2225cc436ab0b001e3200e590e3b286ef9ab
     8642541b255bfb5dc39cd351a178be09013a55d6
     cd959bae99ff4bed22bef2604f45241c09bbb8c8 COMMAND_ERROR_IS_FATAL ANY)
@@ -139,7 +140,7 @@ foreach(count 1 5 6 8)
 endforeach()
 
 # Previous pins must be removable before the updater checks out the current release.
-set(qwen4_pins "${qwen4_snapshot}" "${v111}")
+set(qwen4_pins "${qwen4_snapshot}" "${v111}" "${v120}")
 foreach(old_pin 620d2225cc436ab0b001e3200e590e3b286ef9ab
                 8642541b255bfb5dc39cd351a178be09013a55d6
                 cd959bae99ff4bed22bef2604f45241c09bbb8c8 "${v100}" "${v110}" ${qwen4_pins})
@@ -148,7 +149,9 @@ foreach(old_pin 620d2225cc436ab0b001e3200e590e3b286ef9ab
     foreach(name llama-conversation-cache llama-cache-restore-atomic llama-cache-storage
             llama-mtp-resume llama-checkpoint-coverage llama-checkpoint-entry-window
             llama-cache-retention llama-cuda-q4-kv-fusion)
-        if(old_pin IN_LIST qwen4_pins AND name MATCHES "^llama-(checkpoint-coverage|cache-retention|cuda-q4-kv-fusion)$")
+        if(old_pin STREQUAL v120 AND name MATCHES "^llama-(cache-retention|cuda-q4-kv-fusion)$")
+            string(APPEND name "-v120")
+        elseif(old_pin IN_LIST qwen4_pins AND name MATCHES "^llama-(checkpoint-coverage|cache-retention|cuda-q4-kv-fusion)$")
             string(APPEND name "-qwen4")
         elseif((old_pin IN_LIST qwen4_pins OR old_pin STREQUAL v110) AND NOT name STREQUAL "llama-checkpoint-entry-window")
             string(APPEND name "-v110")

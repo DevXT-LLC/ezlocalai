@@ -1,11 +1,11 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 02467d7f..7c088027 100644
+index aa0209b..318eb66 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -437,40 +437,11 @@ struct server_slot {
-     uint64_t     preempt_epoch = 0;
+@@ -438,40 +438,11 @@ struct server_slot {
  
-     bool prompt_save(server_prompt_cache & prompt_cache) const {
+     bool prompt_save(server_prompt_cache & prompt_cache, const server_task * requested = nullptr,
+                      const std::vector<common_adapter_lora_info> & lora = {}) const {
 -        if (prompt.tokens.size() == 0) {
 -            return false;
 -        }
@@ -20,7 +20,7 @@ index 02467d7f..7c088027 100644
 -        SRV_TRC(" - saving prompt with length %d, total state size = %.3f MiB (draft: %.3f MiB)\n",
 -                (int) prompt.tokens.size(), cur_size / (1024.0 * 1024.0), cur_size_dft / (1024.0 * 1024.0));
 -
--        auto * cur = prompt_cache.alloc(prompt, cur_size_tgt, cur_size_dft);
+-        auto * cur = prompt_cache.alloc(prompt, cur_size_tgt, cur_size_dft, requested, lora);
 -        if (cur == nullptr) {
 -            return false;
 -        }
@@ -36,7 +36,7 @@ index 02467d7f..7c088027 100644
 -        SLT_TRC(*this, "prompt cache save took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
 -
 -        return true;
-+        return prompt_cache.save(prompt, ctx_tgt, ctx_dft, id);
++        return prompt_cache.save(prompt, ctx_tgt, ctx_dft, id, requested, lora);
      }
  
 -    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new) {
@@ -46,9 +46,33 @@ index 02467d7f..7c088027 100644
          if (!res) {
              SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
          }
-@@ -2140,17 +2111,18 @@ private:
+@@ -2110,7 +2081,8 @@ private:
+     }
  
+     // save idle slots (except id_slot_keep) to the prompt cache; with a unified KV cache, also clear them
+-    void cache_idle_slots(int32_t id_slot_keep = -1) {
++    void cache_idle_slots(int32_t id_slot_keep = -1, const server_task * requested = nullptr,
++                          const std::vector<common_adapter_lora_info> & lora = {}) {
+         if (!params_base.cache_idle_slots) {
+             return;
+         }
+@@ -2119,9 +2091,11 @@ private:
+             if (slot.id != id_slot_keep && !slot.is_processing()) {
+                 SLT_TRC(slot, "%s", "saving idle slot to prompt cache\n");
+ 
+-                if (slot.prompt_save(*prompt_cache)) {
++                if (slot.prompt_save(*prompt_cache, requested, lora)) {
+                     SLT_DBG(slot, "%s", "__TEST_TAG_CACHE_IDLE_SLOT__\n");
+-                    prompt_cache->update();
++                    if (requested == nullptr) {
++                        prompt_cache->update();
++                    }
+                 }
+ 
+                 if (params_base.kv_unified) {
+@@ -2141,13 +2115,14 @@ private:
          const auto lora = get_task_lora(task);
+         slot.prompt_save(*prompt_cache, &task, lora);
  
 -        if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
 +        const bool retry = params_base.kv_unified && params_base.cache_idle_slots;
@@ -58,26 +82,22 @@ index 02467d7f..7c088027 100644
              // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
              // the cache entry is kept on failure, so free those slots and retry once
 -            if (params_base.kv_unified && params_base.cache_idle_slots) {
+-                cache_idle_slots(slot.id);
 +            if (retry) {
-                 cache_idle_slots(slot.id);
++                cache_idle_slots(slot.id, &task, lora);
  
                  SLT_INF(slot, "%s", "retrying prompt restore after clearing idle slots\n");
  
--                if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
-+                if (!slot.prompt_load(*prompt_cache, task.tokens, lora, retry)) {
-                     slot.prompt_clear();
-                 }
-             }
 diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
-index a76fa20c..4ea8f687 100644
+index 630b7ba..47e6b2b 100644
 --- a/tools/server/server-slot-sched.cpp
 +++ b/tools/server/server-slot-sched.cpp
-@@ -845,7 +845,56 @@ bool server_prompt_cache::has_better(const server_prompt & prompt, const server_
+@@ -886,7 +886,56 @@ bool server_prompt_cache::has_better(const server_prompt & prompt, const server_
      return disk && !lora_should_clear_cache(disk->lora, lora_new) && disk->has_better(tokens_new, lcp, n_ctx_slot, f_keep);
  }
  
 -bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot) {
-+bool server_prompt_cache::save(const server_prompt & prompt, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
++bool server_prompt_cache::save(const server_prompt & prompt, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, const server_task * requested, const std::vector<common_adapter_lora_info> & lora) {
 +    if (prompt.tokens.empty() || ctx_tgt == nullptr) {
 +        return false;
 +    }
@@ -92,7 +112,7 @@ index a76fa20c..4ea8f687 100644
 +    SRV_TRC(" - saving prompt with length %d, total state size = %.3f MiB (draft: %.3f MiB)\n",
 +            (int) prompt.tokens.size(), (size_tgt + size_dft) / (1024.0 * 1024.0), size_dft / (1024.0 * 1024.0));
 +
-+    auto * saved = alloc(prompt, size_tgt, size_dft);
++    auto * saved = alloc(prompt, size_tgt, size_dft, requested, lora);
 +    if (saved == nullptr) {
 +        return false;
 +    }
@@ -130,7 +150,7 @@ index a76fa20c..4ea8f687 100644
      int lcp_best = 0;
      float f_keep_best = -1.0f;
      auto it_found = find_better(prompt, tokens_new, lora_new, lcp_best, f_keep_best);
-@@ -867,6 +916,13 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+@@ -908,6 +957,13 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
      if (it_best != states.end()) {
          const int64_t t_start = ggml_time_us();
  
@@ -144,7 +164,7 @@ index a76fa20c..4ea8f687 100644
          const bool has_draft_state = !it_best->data.drft.empty();
          if (has_draft_state != (ctx_dft != nullptr)) {
              SRV_WRN("%s", "cached prompt does not match the draft context, skipping\n");
-@@ -881,7 +937,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+@@ -922,7 +978,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
              const size_t n = llama_state_seq_set_data_ext(ctx_tgt, data.data(), size, id_slot, 0);
              if (n != size) {
                  SRV_ERR("failed to restore state with size %zu\n", size);
@@ -153,7 +173,7 @@ index a76fa20c..4ea8f687 100644
                  return false;
              }
          }
-@@ -894,7 +950,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+@@ -935,7 +991,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
                  const size_t n = llama_state_seq_set_data_ext(ctx_dft, data.data(), size, id_slot, 0);
                  if (n != size) {
                      SRV_WRN("failed to restore state with size %zu\n", size);
@@ -163,22 +183,23 @@ index a76fa20c..4ea8f687 100644
                  }
              }
 diff --git a/tools/server/server-slot-sched.h b/tools/server/server-slot-sched.h
-index f32a4701..488c766f 100644
+index cad67bb..981fbdf 100644
 --- a/tools/server/server-slot-sched.h
 +++ b/tools/server/server-slot-sched.h
-@@ -202,9 +202,14 @@ struct server_prompt_cache {
+@@ -207,9 +207,15 @@ struct server_prompt_cache {
      // true if load() can find a better starting point than `prompt`, in the RAM or on disk
      bool has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int32_t n_ctx_slot) const;
  
 +    // atomically serialize the slot state into the cache; the entry is only
 +    // published after every serializer returned its full expected byte count
-+    bool save(const server_prompt & prompt, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot);
++    bool save(const server_prompt & prompt, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot,
++        const server_task * requested = nullptr, const std::vector<common_adapter_lora_info> & lora = {});
 +
      // restore the result of find_better into the slot `id_slot`
      // n_ctx_slot: longer prompts are not loaded from the disk
 -    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot);
 +    // retry: the caller will retry after freeing idle slots; keep the entry on failure
-+    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot, bool retry = false);
++    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot = 0, bool retry = false);
  
      void update();
  

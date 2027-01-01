@@ -1,5 +1,12 @@
 # CUDA Q4 KV loading for F16 attention
 
+## v1.3.0 compatibility
+
+`llama-cuda-q4-kv-fusion-v130.patch` ports the guarded SM89 Ada MMA Q4_0 KV
+loader and occupancy/diagnostic hooks to v1.3.0's refactored
+`ggml_cuda_flash_attn_ext_mma_f16_case_impl` template dispatch while keeping
+upstream's `GGML_TYPE_Q4_0` tile mapping and stock attention paths intact.
+
 ## v1.2.0 compatibility (2026-12-16)
 
 The release adds Q4_0 and Q8_0 loaders for the tile kernel.

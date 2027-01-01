@@ -1,5 +1,5 @@
 diff --git a/common/checkpoint-retention.h b/common/checkpoint-retention.h
-index 2deef1ce..af855000 100644
+index 2deef1c..af85500 100644
 --- a/common/checkpoint-retention.h
 +++ b/common/checkpoint-retention.h
 @@ -8,6 +8,13 @@ template <typename T>
@@ -64,10 +64,10 @@ index 2deef1ce..af855000 100644
      }
  }
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 07324910..a9169fa4 100644
+index bfff09d..8207e05 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -3050,7 +3050,7 @@ private:
+@@ -3044,7 +3044,7 @@ private:
                          SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                                  cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
                      }

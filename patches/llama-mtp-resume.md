@@ -1,5 +1,12 @@
 # Position-aware MTP cache resume
 
+## v1.3.0 compatibility
+
+`llama-mtp-resume-v130.patch` ports position-checked MTP hidden-row carry
+state and bounded verification/rewind reads across v1.3.0's `server-context`
+and `server-slot-sched` cache, checkpoint, rewind, shift, and multimodal
+paths while keeping upstream's device-resident catch-up.
+
 ## v1.1.0 Compatibility (2026-11-26)
 
 `llama-mtp-resume-v110.patch` carries the position-checked MTP state through

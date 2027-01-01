@@ -19,7 +19,8 @@
 namespace {
 static auto find_best(const server_prompt_cache & cache, const server_prompt & prompt, const server_tokens & tokens) {
     int lcp = 0;
-    return cache.find_better(prompt, tokens, {}, lcp);
+    float f_keep_best = -1.0f;
+    return cache.find_better(prompt, tokens, {}, lcp, f_keep_best);
 }
 
 void check(bool condition, const char * message) {
@@ -169,12 +170,12 @@ void retry_after_partial_restore(bool succeeds) {
     server_prompt_cache cache(1, 4096);
     auto * saved = save(cache, requested);
     prepare(cache, saved, result::complete, result::partial);
-    check(!cache.load(resident, requested.tokens, {}, target_context(), draft_context(), 7, nullptr, true),
+    check(!cache.load(resident, requested.tokens, {}, target_context(), draft_context(), 7, nullptr, true, 4096),
         "short restore must request a retry");
     check(cache.states.size() == 1 && same_prompt(resident, before), "retry must retain bytes and leave the prompt uncommitted");
 
     prepare(cache, saved, result::complete, succeeds ? result::complete : result::partial);
-    check(cache.load(resident, requested.tokens, {}, target_context(), draft_context(), 7) == succeeds,
+    check(cache.load(resident, requested.tokens, {}, target_context(), draft_context(), 7, nullptr, false, 4096) == succeeds,
         "final restore result must reflect both contexts");
     check(cache.states.empty() && same_prompt(resident, succeeds ? requested : before),
         "final restore must consume the snapshot and commit only on success");

@@ -1,5 +1,11 @@
 # Atomic prompt-cache save and restore
 
+## v1.3.0 compatibility
+
+`llama-cache-restore-atomic-v130.patch` ports transactional `save()`/`load()`
+ownership and protected eviction onto v1.3.0's `server-slot-sched` API
+(including `n_ctx_slot` and unified-KV retry semantics).
+
 Apply `llama-cache-restore-atomic.patch` after the managed conversation-cache
 patch on llama.cpp `620d2225cc436ab0b001e3200e590e3b286ef9ab`.
 

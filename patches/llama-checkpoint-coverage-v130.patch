@@ -1,6 +1,6 @@
 diff --git a/common/checkpoint-coverage.h b/common/checkpoint-coverage.h
 new file mode 100644
-index 00000000..27d7023c
+index 0000000..27d7023
 --- /dev/null
 +++ b/common/checkpoint-coverage.h
 @@ -0,0 +1,119 @@
@@ -124,7 +124,7 @@ index 00000000..27d7023c
 +    return plan;
 +}
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 02467d7f..35bf2d5d 100644
+index bddfcef..0416119 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -15,6 +15,7 @@
@@ -135,7 +135,7 @@ index 02467d7f..35bf2d5d 100644
  #include "fit.h"
  #include "llama.h"
  #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
-@@ -4778,6 +4779,40 @@ private:
+@@ -4818,6 +4819,40 @@ private:
                              ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                              n_swa > 0);
  
@@ -176,7 +176,7 @@ index 02467d7f..35bf2d5d 100644
                      // TODO: do the same for all models, then remove process_mtmd_chunk()
                      if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                          if (!add_prompt_mixed(slot)) {
-@@ -4831,10 +4866,8 @@ private:
+@@ -4871,10 +4906,8 @@ private:
                          has_mtmd = true;
                      }
  
@@ -188,7 +188,7 @@ index 02467d7f..35bf2d5d 100644
  
                      // add prompt tokens for processing in the current batch
                      while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
-@@ -4888,25 +4921,12 @@ private:
+@@ -4928,25 +4961,12 @@ private:
                              }
                          }
  
@@ -220,7 +220,7 @@ index 02467d7f..35bf2d5d 100644
                          }
                      }
  
-@@ -4915,7 +4935,9 @@ private:
+@@ -4955,7 +4975,9 @@ private:
  
                      const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
  

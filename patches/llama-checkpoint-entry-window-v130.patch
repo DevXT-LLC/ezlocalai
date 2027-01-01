@@ -1,5 +1,5 @@
 diff --git a/common/checkpoint-coverage.h b/common/checkpoint-coverage.h
-index 27d7023c..98fcdadc 100644
+index 27d7023..98fcdad 100644
 --- a/common/checkpoint-coverage.h
 +++ b/common/checkpoint-coverage.h
 @@ -53,6 +53,7 @@ struct common_checkpoint_plan {

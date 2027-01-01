@@ -12,7 +12,8 @@
 
 static auto find_best(const server_prompt_cache & cache, const server_prompt & prompt, const server_tokens & tokens) {
     int lcp = 0;
-    return cache.find_better(prompt, tokens, {}, lcp);
+    float f_keep_best = -1.0f;
+    return cache.find_better(prompt, tokens, {}, lcp, f_keep_best);
 }
 
 static void check(bool value, const char *message) {
@@ -142,8 +143,10 @@ static void policy() {
         auto new_conv = long_prompt(2, 20000, 22000);
         server_prompt empty_slot;
         int lcp = 0;
-        auto found = prefix_cache.find_better(empty_slot, new_conv.tokens, {}, lcp);
-        check(found != prefix_cache.states.end() && &*found == saved_long && lcp == 20000,
+        float f_keep_best = -1.0f;
+        auto found = prefix_cache.find_better(empty_slot, new_conv.tokens, {}, lcp, f_keep_best);
+        check(found != prefix_cache.states.end() && &*found == saved_long && lcp == 20000 &&
+              f_keep_best > 0.12f && f_keep_best < 0.13f,
               "new conversation reuses 20K system prefix from 160K cached conversation");
 
         // Short irrelevant prefix (< 2048 and < 25%) is still ignored.
@@ -166,13 +169,15 @@ static void policy() {
         auto target = long_prompt(3, 25000, 26000);
         // Make target share 20000 with lower_lcp_with_ckpt and 25000 with high_lcp_no_ckpt
         // (both share tokens [0, 20000), and high_lcp_no_ckpt + target also share [20000, 25000)).
-        auto best_ckpt = ckpt_cache.find_better(empty_slot, target.tokens, {}, lcp);
-        check(best_ckpt != ckpt_cache.states.end() && &*best_ckpt == saved_with_ckpt,
+        auto best_ckpt = ckpt_cache.find_better(empty_slot, target.tokens, {}, lcp, f_keep_best);
+        check(best_ckpt != ckpt_cache.states.end() && &*best_ckpt == saved_with_ckpt &&
+              f_keep_best > 0.49f && f_keep_best < 0.51f,
               "checkpoint-aware find_better prefers 18K reusable checkpoint over 0-reuse 25K raw LCP");
         // Even if the resident slot has raw LCP 25K with no usable checkpoint,
         // find_better must still prefer the cached 18K checkpoint candidate.
-        auto beat_resident = ckpt_cache.find_better(high_lcp_no_ckpt, target.tokens, {}, lcp);
-        check(beat_resident != ckpt_cache.states.end() && &*beat_resident == saved_with_ckpt,
+        auto beat_resident = ckpt_cache.find_better(high_lcp_no_ckpt, target.tokens, {}, lcp, f_keep_best);
+        check(beat_resident != ckpt_cache.states.end() && &*beat_resident == saved_with_ckpt &&
+              f_keep_best > 0.49f && f_keep_best < 0.51f,
               "cached checkpoint candidate beats unrewindable resident slot");
     }
 
