@@ -456,16 +456,17 @@ The native executable and CUDA compose configuration preload configured LLMs by 
 `LLAMA_CPP_START_TIMEOUT` defaults to `3600` in CUDA compose and governs engine startup after native acquisition. Hub requests have separate downloader timeouts.
 The default CUDA build targets compute capabilities 8.6, 8.9 and 12.0 and builds llama.cpp in parallel. llama.cpp, stable-diffusion.cpp and ACE-Step are built with `GGML_NATIVE=OFF`, a portable AVX2/FMA/F16C x86-64 baseline, so the image runs on any fleet CPU rather than only on CPUs like the build host. The GB10 image (`docker-compose-gb10.yml`) uses the same Dockerfile with `EZLOCALAI_PLATFORM=gb10`. Override `EZLOCALAI_LLAMA_CPP_CMAKE_ARGS` or `EZLOCALAI_LLAMA_CPP_JOBS` in `.env` for other architectures or job counts.
 
-The default engine revision is llama.cpp v1.2.0 (`7b923e60af99239b876f33c192b736623ab573cf`). It is newer than the Python reference’s xllamacpp engine, `aa94f2086147cd4bfbcff818ce998dffce5fcb39`. The C++ management tool, platform Dockerfiles and Compose builds use the same default; `EZLOCALAI_LLAMA_CPP_REF` remains an explicit override. Remove or update an older explicit `.env` pin to adopt v1.2.0. To rebuild that revision in the CUDA image:
+The default engine revision is llama.cpp v1.3.0 (`f1abd29bce8675f9c57a8d970e8a520b37f87b2a`). It is newer than the Python reference’s xllamacpp engine, `aa94f2086147cd4bfbcff818ce998dffce5fcb39`. The C++ management tool, platform Dockerfiles and Compose builds use the same default; `EZLOCALAI_LLAMA_CPP_REF` remains an explicit override. Remove or update an older explicit `.env` pin to adopt v1.3.0. To rebuild that revision in the CUDA image:
 
 ```bash
-EZLOCALAI_LLAMA_CPP_REF=7b923e60af99239b876f33c192b736623ab573cf docker compose -f docker-compose-cuda.yml build
+EZLOCALAI_LLAMA_CPP_REF=f1abd29bce8675f9c57a8d970e8a520b37f87b2a docker compose -f docker-compose-cuda.yml build
 ```
 
-v1.2.0 lets the draft context share compute buffers with the target model.
-The managed stack keeps named prompt caching, bounded checkpoint storage,
-prefix anchors and MTP resume. The CUDA patch uses upstream's Q4 type mapping
-and keeps the guarded Ada MMA path alongside upstream's quantized tile kernels.
+v1.3.0 updates the slot scheduler and CUDA FlashAttention dispatch while
+keeping ezlocalai's managed stack: named prompt caching, atomic save/restore,
+bounded checkpoint storage, shared-backing LRU retention, prefix anchors, MTP
+resume, and the guarded Ada MMA Q4 KV fusion path alongside upstream's
+quantized tile kernels.
 
 The engine parser also accepts v1's FP8 KV format (`f8_e4m3`). This change
 checks parsing only; native `KV_CACHE_TYPE` policy retains its existing accepted
@@ -931,7 +932,7 @@ The output is key/value lines showing each model id, a matching top-level GGUF i
 To pin or update a specific upstream ref:
 
 ```bash
-EZLOCALAI_LLAMA_CPP_REF=7b923e60af99239b876f33c192b736623ab573cf ./build/llama_cpp_tool update
+EZLOCALAI_LLAMA_CPP_REF=f1abd29bce8675f9c57a8d970e8a520b37f87b2a ./build/llama_cpp_tool update
 ./build/llama_cpp_tool build
 ```
 

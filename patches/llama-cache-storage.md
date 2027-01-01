@@ -1,5 +1,12 @@
 # Bounded host snapshot storage
 
+## v1.3.0 compatibility
+
+`llama-cache-storage-v130.patch` carries copy-on-write checkpoint blobs,
+capacity-based budget accounting, spare snapshot reuse, and the
+`EZLOCALAI_LLAMA_CACHE_STORAGE=0` opt-out onto v1.3.0's updated
+`server-slot-sched` cache alongside upstream's optional disk prompt cache.
+
 ## v1.1.0 Compatibility (2026-11-26)
 
 The cache now lives in `server-slot-sched`. The v1.1.0 storage and retention

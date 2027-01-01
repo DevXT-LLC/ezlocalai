@@ -30,7 +30,8 @@ void operator delete[](void * ptr, std::size_t) noexcept { std::free(ptr); }
 namespace {
 static auto find_best(const server_prompt_cache & cache, const server_prompt & prompt, const server_tokens & tokens) {
     int lcp = 0;
-    return cache.find_better(prompt, tokens, {}, lcp);
+    float f_keep_best = -1.0f;
+    return cache.find_better(prompt, tokens, {}, lcp, f_keep_best);
 }
 
 void check(bool condition, const char * message) {
